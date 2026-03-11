@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 #include "led.h"
 #include "lcd.h"
+#include "touch.h"
 #include "lvgl.h"
 #include "ui.h"
 
@@ -27,6 +28,26 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
     // 将缓冲区的内容拷贝到显示器的特定区域
     esp_lcd_panel_draw_bitmap(panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, px_map);
     lv_display_flush_ready(disp);
+}
+
+static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    esp_lcd_touch_handle_t touch_handle = (esp_lcd_touch_handle_t)lv_indev_get_user_data(indev);
+    
+    esp_lcd_touch_point_data_t touch_point;
+    uint8_t touch_cnt = 0;
+    
+    // 读取触摸数据（使用新 API）
+    esp_lcd_touch_read_data(touch_handle);
+    esp_err_t ret = esp_lcd_touch_get_data(touch_handle, &touch_point, &touch_cnt, 1);
+    
+    if (ret == ESP_OK && touch_cnt > 0) {
+        data->point.x = touch_point.x;
+        data->point.y = touch_point.y;
+        data->state = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
 }
 
 static void lvgl_tick_task(void *arg)
@@ -48,6 +69,9 @@ static void lvgl_task(void *arg)
     
     // LVGL 主循环
     while (1) {
+        // 驱动 EEZ flow 引擎
+        ui_tick();
+        
         uint32_t task_delay_ms = lv_timer_handler();
         if (task_delay_ms > 100) {
             task_delay_ms = 100;
@@ -90,8 +114,20 @@ extern "C" void app_main(void)
  
     printf("Display buffers allocated\n");
 
-    // 创建 LVGL tick 任务（不固定核心，优先级提高到 5）
-    xTaskCreate(lvgl_tick_task, "LVGL_tick", 2048, NULL, 5, NULL);
+    // 初始化触摸驱动
+    esp_lcd_touch_handle_t touch_handle = NULL;
+    Touch_Init(&touch_handle);
+    printf("Touch initialized\n");
+
+    // 注册 LVGL 输入设备（触摸）
+    lv_indev_t *touch_indev = lv_indev_create();
+    lv_indev_set_type(touch_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(touch_indev, lvgl_touch_read_cb);
+    lv_indev_set_user_data(touch_indev, touch_handle);
+    printf("Touch input device registered\n");
+
+    // 创建 LVGL tick 任务（优先级降低到 2 避免卡死 IDLE 任务）
+    xTaskCreate(lvgl_tick_task, "LVGL_tick", 2048, NULL, 2, NULL);
 
     // 创建 LVGL 主任务
     xTaskCreate(lvgl_task, "LVGL_main", EXAMPLE_LVGL_TASK_STACK_SIZE, NULL, EXAMPLE_LVGL_TASK_PRIORITY, NULL);

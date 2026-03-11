@@ -13,7 +13,7 @@
 objects_t objects;
 
 static const char *screen_names[] = { "Main", "banner" };
-static const char *object_names[] = { "main", "banner", "obj0", "obj1" };
+static const char *object_names[] = { "main", "banner", "obj0", "obj1", "obj2" };
 
 //
 // Event handlers
@@ -26,7 +26,18 @@ static void event_handler_cb_main_obj0(lv_event_t *e) {
     void *flowState = lv_event_get_user_data(e);
     (void)flowState;
     
-    if (event == LV_EVENT_CLICKED) {
+    if (event == LV_EVENT_PRESSED) {
+        e->user_data = (void *)0;
+        flowPropagateValueLVGLEvent(flowState, 2, 0, e);
+    }
+}
+
+static void event_handler_cb_banner_obj2(lv_event_t *e) {
+    lv_event_code_t event = lv_event_get_code(e);
+    void *flowState = lv_event_get_user_data(e);
+    (void)flowState;
+    
+    if (event == LV_EVENT_PRESSED) {
         e->user_data = (void *)0;
         flowPropagateValueLVGLEvent(flowState, 2, 0, e);
     }
@@ -47,21 +58,22 @@ void create_screen_main() {
         lv_obj_t *parent_obj = obj;
         {
             lv_obj_t *obj = lv_label_create(parent_obj);
-            lv_obj_set_pos(obj, 356, 232);
+            lv_obj_set_pos(obj, 123, 223);
             lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_label_set_text(obj, "Hello, world!");
+            lv_obj_set_style_text_font(obj, &lv_font_montserrat_24, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_label_set_text(obj, "itinglight");
         }
         {
             lv_obj_t *obj = lv_button_create(parent_obj);
             objects.obj0 = obj;
-            lv_obj_set_pos(obj, 92, 240);
+            lv_obj_set_pos(obj, 100, 263);
             lv_obj_set_size(obj, 168, 50);
             lv_obj_add_event_cb(obj, event_handler_cb_main_obj0, LV_EVENT_ALL, flowState);
             {
                 lv_obj_t *parent_obj = obj;
                 {
                     lv_obj_t *obj = lv_label_create(parent_obj);
-                    lv_obj_set_pos(obj, 0, 0);
+                    lv_obj_set_pos(obj, 4, 0);
                     lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
                     lv_obj_set_style_align(obj, LV_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_label_set_text(obj, "Button");
@@ -71,7 +83,7 @@ void create_screen_main() {
         {
             lv_obj_t *obj = lv_qrcode_create(parent_obj);
             objects.obj1 = obj;
-            lv_obj_set_pos(obj, 100, 33);
+            lv_obj_set_pos(obj, 100, 53);
             lv_obj_set_size(obj, 160, 160);
             lv_qrcode_set_size(obj, 160);
             lv_qrcode_set_dark_color(obj, lv_color_hex(0xff20429f));
@@ -100,9 +112,26 @@ void create_screen_banner() {
         lv_obj_t *parent_obj = obj;
         {
             lv_obj_t *obj = lv_arc_create(parent_obj);
-            lv_obj_set_pos(obj, 88, 76);
-            lv_obj_set_size(obj, 150, 150);
+            lv_obj_set_pos(obj, 75, 77);
+            lv_obj_set_size(obj, 231, 214);
             lv_arc_set_value(obj, 25);
+        }
+        {
+            lv_obj_t *obj = lv_button_create(parent_obj);
+            objects.obj2 = obj;
+            lv_obj_set_pos(obj, 122, 291);
+            lv_obj_set_size(obj, 137, 50);
+            lv_obj_add_event_cb(obj, event_handler_cb_banner_obj2, LV_EVENT_ALL, flowState);
+            {
+                lv_obj_t *parent_obj = obj;
+                {
+                    lv_obj_t *obj = lv_label_create(parent_obj);
+                    lv_obj_set_pos(obj, 0, 0);
+                    lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+                    lv_obj_set_style_align(obj, LV_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_label_set_text(obj, "back");
+                }
+            }
         }
     }
     

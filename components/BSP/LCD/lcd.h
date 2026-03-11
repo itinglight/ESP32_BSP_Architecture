@@ -39,7 +39,7 @@ extern "C" {
 #define EXAMPLE_LCD_BK_LIGHT_ON_LEVEL  0 
 #endif
 
-#define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (20 * 1000 * 1000)
+#define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (40 * 1000 * 1000)
 #define EXAMPLE_LCD_BK_LIGHT_OFF_LEVEL !EXAMPLE_LCD_BK_LIGHT_ON_LEVEL
 
 #define EXAMPLE_PIN_NUM_SCLK           4
@@ -62,8 +62,8 @@ extern "C" {
 #define EXAMPLE_LCD_CMD_BITS           8
 #define EXAMPLE_LCD_PARAM_BITS         8
 
-#define EXAMPLE_LVGL_DRAW_BUF_LINES    20 // number of display lines in each draw buffer
-#define EXAMPLE_LVGL_TICK_PERIOD_MS    10  // 从 2ms 增加到 10ms，降低 CPU 占用
+#define EXAMPLE_LVGL_DRAW_BUF_LINES    60 // number of display lines in each draw buffer
+#define EXAMPLE_LVGL_TICK_PERIOD_MS    10  // LVGL tick 周期，平衡流畅度和稳定性
 #define EXAMPLE_LVGL_TASK_MAX_DELAY_MS 500
 #define EXAMPLE_LVGL_TASK_MIN_DELAY_MS 1000 / CONFIG_FREERTOS_HZ
 #define EXAMPLE_LVGL_TASK_STACK_SIZE   (4 * 1024)

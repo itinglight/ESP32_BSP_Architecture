@@ -268,7 +268,7 @@ void LCD_Init(esp_lcd_panel_handle_t *panel_handle)
     /* 初始化 LCD 设备 */
     ESP_ERROR_CHECK(esp_lcd_panel_reset(*panel_handle)); //若设备连接了复位引脚，则通过该引脚进行硬件复位，否则通过命令 LCD_CMD_SWRESET(01h) 进行软件复位。
     ESP_ERROR_CHECK(esp_lcd_panel_init(*panel_handle)); //通过发送一系列的命令及参数来初始化 LCD 设备。
-    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(*panel_handle, true));   // 这些函数可以根据需要使用
+    // ESP_ERROR_CHECK(esp_lcd_panel_invert_color(*panel_handle, true));   // 这些函数可以根据需要使用
     // ESP_ERROR_CHECK(esp_lcd_panel_mirror(*panel_handle, true, true));
     // ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(*panel_handle, true));
     // ESP_ERROR_CHECK(esp_lcd_panel_set_gap(*panel_handle, 0, 0)); //通过软件修改画图时的起始和终止坐标，从而实现画图的偏移。
