@@ -42,10 +42,12 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     esp_err_t ret = esp_lcd_touch_get_data(touch_handle, &touch_point, &touch_cnt, 1);
     
     if (ret == ESP_OK && touch_cnt > 0) {
+        // 持续上报触摸坐标，支持滑动
         data->point.x = touch_point.x;
         data->point.y = touch_point.y;
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
+        // 触摸释放
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }
@@ -98,7 +100,7 @@ extern "C" void app_main(void)
 
     // 创建 LVGL 显示器
     lvgl_display = lv_display_create(EXAMPLE_LCD_H_RES, EXAMPLE_LCD_V_RES);
-    lv_display_set_color_format(lvgl_display, LV_COLOR_FORMAT_RGB565);// 设置显示器的颜色格式为 RGB565
+    lv_display_set_color_format(lvgl_display, LV_COLOR_FORMAT_RGB565_SWAPPED);// 字节序交换
     lv_display_set_flush_cb(lvgl_display, lvgl_flush_cb);
     lv_display_set_user_data(lvgl_display, panel_handle);
     printf("Display created\n");

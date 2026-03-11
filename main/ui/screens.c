@@ -54,6 +54,7 @@ void create_screen_main() {
     objects.main = obj;
     lv_obj_set_pos(obj, 0, 0);
     lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(0xffffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
     {
         lv_obj_t *parent_obj = obj;
         {
@@ -86,8 +87,8 @@ void create_screen_main() {
             lv_obj_set_pos(obj, 100, 53);
             lv_obj_set_size(obj, 160, 160);
             lv_qrcode_set_size(obj, 160);
-            lv_qrcode_set_dark_color(obj, lv_color_hex(0xff20429f));
-            lv_qrcode_set_light_color(obj, lv_color_hex(0xffe2f5fe));
+            lv_qrcode_set_dark_color(obj, lv_color_hex(0xff0000ff));
+            lv_qrcode_set_light_color(obj, lv_color_hex(0xffffffff));
             lv_qrcode_update(obj, "https://envox.eu/", 17);
             lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
         }
