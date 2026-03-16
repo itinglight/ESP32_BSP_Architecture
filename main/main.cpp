@@ -15,8 +15,43 @@
 #include "touch.h"
 #include "lvgl.h"
 #include "ui.h"
+#include "esp_brookesia.hpp"
+
+// Brookesia 示例应用
+#include "systems/phone/app_examples/simple_conf/src/phone_app_simple_conf.hpp"
+#include "systems/phone/app_examples/complex_conf/src/phone_app_complex_conf.hpp"
 
 static lv_display_t *lvgl_display = NULL;
+static ESP_Brookesia_Phone *phone = NULL;
+static bool eez_ui_active = false;
+
+// testAPP 类：启动 EEZ Studio UI
+class TestApp: public ESP_Brookesia_PhoneApp {
+public:
+    TestApp(): ESP_Brookesia_PhoneApp("testAPP", nullptr, true, false, false) {}  // 全屏显示，不显示状态栏和导航栏
+    ~TestApp() = default;
+
+protected:
+    bool run(void) override {
+        printf("[TestApp] Launching EEZ Studio UI\n");
+        
+        if (!eez_ui_active) {
+            // 初始化 EEZ UI
+            ui_init();
+            eez_ui_active = true;
+            printf("[TestApp] EEZ UI initialized\n");
+        }
+        
+        return true;
+    }
+
+    bool back(void) override {
+        printf("[TestApp] Back pressed, returning to Brookesia\n");
+        eez_ui_active = false;
+        notifyCoreClosed();
+        return true;
+    }
+};
 
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -25,6 +60,15 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
     int offsetx2 = area->x2;
     int offsety1 = area->y1;
     int offsety2 = area->y2;
+    
+    // 字节交换以模拟 RGB565_SWAPPED（修复 Brookesia 颜色问题）
+    int w = offsetx2 - offsetx1 + 1;
+    int h = offsety2 - offsety1 + 1;
+    uint16_t *px16 = (uint16_t *)px_map;
+    for (int i = 0; i < w * h; i++) {
+        px16[i] = (px16[i] >> 8) | (px16[i] << 8);  // 交换高低字节
+    }
+    
     // 将缓冲区的内容拷贝到显示器的特定区域
     esp_lcd_panel_draw_bitmap(panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, px_map);
     lv_display_flush_ready(disp);
@@ -64,15 +108,61 @@ static void lvgl_task(void *arg)
 {
     printf("LVGL task started\n");
     
-    // 初始化 UI
-    printf("Initializing UI...\n");
-    ui_init();
-    printf("UI initialized successfully\n");
+    // 初始化 Brookesia Phone UI
+    printf("Initializing Brookesia Phone UI...\n");
+    phone = new ESP_Brookesia_Phone(lvgl_display);
+    if (phone == NULL) {
+        printf("Failed to create Brookesia Phone instance\n");
+        vTaskDelete(NULL);
+        return;
+    }
+    
+    if (!phone->begin()) {
+        printf("Failed to initialize Brookesia Phone\n");
+        delete phone;
+        vTaskDelete(NULL);
+        return;
+    }
+    printf("Brookesia Phone UI initialized successfully\n");
+    
+    // 创建并安装 testAPP
+    TestApp *testapp = new TestApp();
+    if (!phone->installApp(testapp)) {
+        printf("Failed to install testAPP\n");
+        delete testapp;
+    } else {
+        printf("testAPP installed successfully\n");
+    }
+    
+    // 安装 Brookesia 示例应用
+    printf("Installing Brookesia demo apps...\n");
+    
+    // 1. Simple Conf（简单设置）
+    PhoneAppSimpleConf *simple_conf = new PhoneAppSimpleConf();
+    if (phone->installApp(simple_conf)) {
+        printf("Simple Conf app installed\n");
+    } else {
+        printf("Failed to install Simple Conf app\n");
+        delete simple_conf;
+    }
+    
+    // 2. Complex Conf（复杂设置）
+    PhoneAppComplexConf *complex_conf = new PhoneAppComplexConf();
+    if (phone->installApp(complex_conf)) {
+        printf("Complex Conf app installed\n");
+    } else {
+        printf("Failed to install Complex Conf app\n");
+        delete complex_conf;
+    }
+    
+    printf("All apps installed successfully\n");
     
     // LVGL 主循环
     while (1) {
-        // 驱动 EEZ flow 引擎
-        ui_tick();
+        // 如果 EEZ UI 激活，驱动 flow 引擎
+        if (eez_ui_active) {
+            ui_tick();
+        }
         
         uint32_t task_delay_ms = lv_timer_handler();
         if (task_delay_ms > 100) {
@@ -100,7 +190,7 @@ extern "C" void app_main(void)
 
     // 创建 LVGL 显示器
     lvgl_display = lv_display_create(EXAMPLE_LCD_H_RES, EXAMPLE_LCD_V_RES);
-    lv_display_set_color_format(lvgl_display, LV_COLOR_FORMAT_RGB565_SWAPPED);// 字节序交换
+    lv_display_set_color_format(lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(lvgl_display, lvgl_flush_cb);
     lv_display_set_user_data(lvgl_display, panel_handle);
     printf("Display created\n");

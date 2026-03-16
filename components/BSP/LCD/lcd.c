@@ -200,6 +200,7 @@ static const st77916_lcd_init_cmd_t lcd_init_cmds[] = {
     {0xD9, (uint8_t[]){0xAA}, 1, 0},
     {0xF3, (uint8_t[]){0x01}, 1, 0},
     {0xF0, (uint8_t[]){0x00}, 1, 0},
+    {0x36, (uint8_t[]){0x00}, 1, 0},      // MADCTL: BGR=0, 使用RGB顺序（修复红蓝互换）
     {0x3A, (uint8_t[]){0x55}, 1, 0},
     {0x21, (uint8_t[]){0x00}, 1, 0},
     {0x11, (uint8_t[]){0x00}, 1, 120},
@@ -256,19 +257,17 @@ void LCD_Init(esp_lcd_panel_handle_t *panel_handle)
 
 
     esp_lcd_panel_dev_config_t panel_config = {
-        .reset_gpio_num = EXAMPLE_PIN_NUM_LCD_RST,    // 连接 LCD 复位信号的 IO 编号，可以设为 `-1` 表示不使用
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,   // 像素色彩的元素顺序（RGB/BGR），
-                                                    //  一般通过命令 `LCD_CMD_MADCTL（36h）` 控制
-        .bits_per_pixel = EXAMPLE_LCD_BIT_PER_PIXEL,  // 色彩格式的位数（RGB565：16，RGB666：18），
-                                                    // 一般通过命令 `LCD_CMD_COLMOD（3Ah）` 控制
-        .vendor_config = &vendor_config,           // 用于替换驱动组件中的初始化命令及参数
+        .reset_gpio_num = EXAMPLE_PIN_NUM_LCD_RST,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,   // 强制RGB顺序（配合MADCTL）
+        .bits_per_pixel = EXAMPLE_LCD_BIT_PER_PIXEL,
+        .vendor_config = &vendor_config,
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_st77916(io_handle, &panel_config, panel_handle));
 
     /* 初始化 LCD 设备 */
     ESP_ERROR_CHECK(esp_lcd_panel_reset(*panel_handle)); //若设备连接了复位引脚，则通过该引脚进行硬件复位，否则通过命令 LCD_CMD_SWRESET(01h) 进行软件复位。
     ESP_ERROR_CHECK(esp_lcd_panel_init(*panel_handle)); //通过发送一系列的命令及参数来初始化 LCD 设备。
-    // ESP_ERROR_CHECK(esp_lcd_panel_invert_color(*panel_handle, true));   // 这些函数可以根据需要使用
+    // ESP_ERROR_CHECK(esp_lcd_panel_invert_color(*panel_handle, true));   // 配置3：关闭颜色反转
     // ESP_ERROR_CHECK(esp_lcd_panel_mirror(*panel_handle, true, true));
     // ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(*panel_handle, true));
     // ESP_ERROR_CHECK(esp_lcd_panel_set_gap(*panel_handle, 0, 0)); //通过软件修改画图时的起始和终止坐标，从而实现画图的偏移。
