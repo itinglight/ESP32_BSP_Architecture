@@ -6737,10 +6737,9 @@ void replacePageHook(int16_t pageId, uint32_t animType, uint32_t speed, uint32_t
     if (!screen) {
         return;
     }
-    printf("[EEZ] Screen change: %d -> %d (speed=%lu, delay=%lu)\n", g_currentScreen + 1, pageId, (unsigned long)speed, (unsigned long)delay);
     eez::flow::onPageChanged(g_currentScreen + 1, pageId);
     g_currentScreen = screenIndex;
-    lv_scr_load_anim(screen, (lv_scr_load_anim_t)animType, speed, delay, true);
+    lv_scr_load_anim(screen, (lv_scr_load_anim_t)animType, speed, delay, false);
 }
 extern "C" void flowOnPageLoaded(unsigned pageIndex) {
     eez::flow::getPageFlowState(eez::g_mainAssets, pageIndex);
