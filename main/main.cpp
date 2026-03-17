@@ -124,6 +124,104 @@ protected:
     }
 };
 
+// LVGL Widgets Demo APP：展示 LVGL 官方控件示例
+class LVGLWidgetsApp: public ESP_Brookesia_PhoneApp {
+public:
+    LVGLWidgetsApp(): ESP_Brookesia_PhoneApp("LVGL Demo", nullptr, true, false, false) {}
+    ~LVGLWidgetsApp() = default;
+
+private:
+    lv_obj_t *demo_screen = nullptr;
+    lv_obj_t *slider_label = nullptr;
+
+    static void slider_event_cb(lv_event_t *e) {
+        lv_obj_t *slider = (lv_obj_t *)lv_event_get_target(e);
+        LVGLWidgetsApp *app = (LVGLWidgetsApp *)lv_event_get_user_data(e);
+        
+        if (app && app->slider_label) {
+            int32_t value = lv_slider_get_value(slider);
+            lv_label_set_text_fmt(app->slider_label, "Value: %d", (int)value);
+        }
+    }
+
+    static void btn_event_cb(lv_event_t *e) {
+        lv_event_code_t code = lv_event_get_code(e);
+        if (code == LV_EVENT_CLICKED) {
+            printf("[LVGL Demo] Button clicked!\n");
+        }
+    }
+
+protected:
+    bool run(void) override {
+        printf("[LVGL Demo] Creating widgets demo screen\n");
+        
+        // 创建演示屏幕
+        demo_screen = lv_obj_create(NULL);
+        lv_obj_set_style_bg_color(demo_screen, lv_color_hex(0x003a57), 0);
+        
+        // 标题
+        lv_obj_t *title = lv_label_create(demo_screen);
+        lv_label_set_text(title, "LVGL Widgets Demo");
+        lv_obj_set_style_text_color(title, lv_color_white(), 0);
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
+        
+        // 按钮
+        lv_obj_t *btn = lv_button_create(demo_screen);
+        lv_obj_set_size(btn, 120, 50);
+        lv_obj_align(btn, LV_ALIGN_CENTER, 0, -80);
+        lv_obj_add_event_cb(btn, btn_event_cb, LV_EVENT_CLICKED, NULL);
+        
+        lv_obj_t *btn_label = lv_label_create(btn);
+        lv_label_set_text(btn_label, "Click Me!");
+        lv_obj_center(btn_label);
+        
+        // 滑块
+        lv_obj_t *slider = lv_slider_create(demo_screen);
+        lv_obj_set_width(slider, 200);
+        lv_obj_align(slider, LV_ALIGN_CENTER, 0, 0);
+        lv_slider_set_range(slider, 0, 100);
+        lv_slider_set_value(slider, 50, LV_ANIM_OFF);
+        lv_obj_add_event_cb(slider, slider_event_cb, LV_EVENT_VALUE_CHANGED, this);
+        
+        slider_label = lv_label_create(demo_screen);
+        lv_label_set_text(slider_label, "Value: 50");
+        lv_obj_set_style_text_color(slider_label, lv_color_white(), 0);
+        lv_obj_align(slider_label, LV_ALIGN_CENTER, 0, -30);
+        
+        // 开关
+        lv_obj_t *sw = lv_switch_create(demo_screen);
+        lv_obj_align(sw, LV_ALIGN_CENTER, 0, 60);
+        
+        lv_obj_t *sw_label = lv_label_create(demo_screen);
+        lv_label_set_text(sw_label, "Switch");
+        lv_obj_set_style_text_color(sw_label, lv_color_white(), 0);
+        lv_obj_align(sw_label, LV_ALIGN_CENTER, -60, 60);
+        
+        // 进度条
+        lv_obj_t *bar = lv_bar_create(demo_screen);
+        lv_obj_set_size(bar, 200, 20);
+        lv_obj_align(bar, LV_ALIGN_CENTER, 0, 120);
+        lv_bar_set_value(bar, 70, LV_ANIM_ON);
+        
+        // 加载屏幕
+        lv_screen_load(demo_screen);
+        
+        printf("[LVGL Demo] Widgets demo screen created\n");
+        return true;
+    }
+
+    bool back(void) override {
+        printf("[LVGL Demo] Back pressed, cleaning up\n");
+        if (demo_screen) {
+            lv_obj_delete(demo_screen);
+            demo_screen = nullptr;
+            slider_label = nullptr;
+        }
+        notifyCoreClosed();
+        return true;
+    }
+};
+
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     esp_lcd_panel_handle_t panel_handle = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
@@ -210,6 +308,15 @@ static void lvgl_task(void *arg)
         delete testapp;
     } else {
         printf("testAPP installed successfully\n");
+    }
+    
+    // 创建并安装 LVGL Widgets Demo APP
+    LVGLWidgetsApp *lvgl_demo = new LVGLWidgetsApp();
+    if (!phone->installApp(lvgl_demo)) {
+        printf("Failed to install LVGL Demo APP\n");
+        delete lvgl_demo;
+    } else {
+        printf("LVGL Demo APP installed successfully\n");
     }
     
     // 安装 Brookesia 示例应用

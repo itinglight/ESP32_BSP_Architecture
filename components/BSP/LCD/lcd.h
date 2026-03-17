@@ -63,7 +63,7 @@ extern "C" {
 #define EXAMPLE_LCD_PARAM_BITS         8
 
 #define EXAMPLE_LVGL_DRAW_BUF_LINES    40  // 40 行双缓冲区，平衡内存和性能 // number of display lines in each draw buffer
-#define EXAMPLE_LVGL_TICK_PERIOD_MS    30  // LVGL tick 周期，平衡流畅度和稳定性
+#define EXAMPLE_LVGL_TICK_PERIOD_MS    60  // LVGL tick 周期，平衡流畅度和稳定性
 #define EXAMPLE_LVGL_TASK_MAX_DELAY_MS 500
 #define EXAMPLE_LVGL_TASK_MIN_DELAY_MS 1000 / CONFIG_FREERTOS_HZ
 #define EXAMPLE_LVGL_TASK_STACK_SIZE   (16 * 1024)  // 增加到 16KB 以支持图像绘制

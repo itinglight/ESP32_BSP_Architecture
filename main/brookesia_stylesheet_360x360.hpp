@@ -19,45 +19,35 @@ constexpr ESP_Brookesia_StatusBarData_t CUSTOM_360_STATUS_BAR_DATA()
             .text_color = ESP_BROOKESIA_STYLE_COLOR(0xFFFFFF),  // 白色文字
         },
         .area = {
-            .num = 1,  // 改为单个区域
+            .num = 1,  // 单个区域
             .data = {
                 {
                     .size = ESP_BROOKESIA_STYLE_SIZE_RECT_PERCENT(100, 100),  // 占满整个宽度
                     .layout_column_align = ESP_BROOKESIA_STATUS_BAR_AREA_ALIGN_CENTER,  // 居中对齐
                     .layout_column_start_offset = 0,
-                    .layout_column_pad = 5,
+                    .layout_column_pad = 0,  // 无间距
                 },
             },
         },
-        .icon_common_size = ESP_BROOKESIA_STYLE_SIZE_SQUARE_PERCENT(70),  // 增加到 70% = 30 像素
+        .icon_common_size = ESP_BROOKESIA_STYLE_SIZE_SQUARE_PERCENT(0),  // 不显示图标
         .battery = {
-            .area_index = 0,  // 改为区域 0
-            .icon_data = {
-                .icon = {
-                    .image_num = 0,  // 暂不使用图标，只显示文字
-                    .images = {},
-                },
-            },
+            .area_index = 0,
+            .icon_data = {},
         },
         .wifi = {
-            .area_index = 0,  // 改为区域 0
-            .icon_data = {
-                .icon = {
-                    .image_num = 0,  // 暂不使用图标，只显示文字
-                    .images = {},
-                },
-            },
+            .area_index = 0,
+            .icon_data = {},
         },
         .clock = {
-            .area_index = 0,  // 时钟在左侧区域
+            .area_index = 0,  // 时钟在中间区域
         },
         .flags = {
             .enable_main_size_min = 1,
             .enable_main_size_max = 1,
-            .enable_battery_icon = 1,
+            .enable_battery_icon = 0,  // 禁用电池图标
             .enable_battery_icon_common_size = 0,
-            .enable_battery_label = 1,  // 启用电池百分比显示
-            .enable_wifi_icon = 0,  // 禁用 WiFi 图标（太小看不清）
+            .enable_battery_label = 0,  // 禁用电池标签
+            .enable_wifi_icon = 0,  // 禁用 WiFi 图标
             .enable_wifi_icon_common_size = 0,
             .enable_clock = 1,  // 只启用时钟显示
         },
