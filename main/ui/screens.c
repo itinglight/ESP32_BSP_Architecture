@@ -12,8 +12,8 @@
 
 objects_t objects;
 
-static const char *screen_names[] = { "danding", "font", "test", "Main", "banner", "scroll" };
-static const char *object_names[] = { "danding", "font", "test", "main", "banner", "scroll", "obj0", "obj1", "obj2", "obj3", "obj4", "obj5" };
+static const char *screen_names[] = { "test", "danding", "font", "Main", "banner", "scroll" };
+static const char *object_names[] = { "test", "danding", "font", "main", "banner", "scroll", "obj0", "obj1", "obj2", "obj3", "obj4", "obj5" };
 
 //
 // Event handlers
@@ -21,18 +21,7 @@ static const char *object_names[] = { "danding", "font", "test", "main", "banner
 
 lv_obj_t *tick_value_change_obj;
 
-static void event_handler_cb_font_obj0(lv_event_t *e) {
-    lv_event_code_t event = lv_event_get_code(e);
-    void *flowState = lv_event_get_user_data(e);
-    (void)flowState;
-    
-    if (event == LV_EVENT_CLICKED) {
-        e->user_data = (void *)0;
-        flowPropagateValueLVGLEvent(flowState, 4, 0, e);
-    }
-}
-
-static void event_handler_cb_test_obj2(lv_event_t *e) {
+static void event_handler_cb_test_obj0(lv_event_t *e) {
     lv_event_code_t event = lv_event_get_code(e);
     void *flowState = lv_event_get_user_data(e);
     (void)flowState;
@@ -40,6 +29,17 @@ static void event_handler_cb_test_obj2(lv_event_t *e) {
     if (event == LV_EVENT_CLICKED) {
         e->user_data = (void *)0;
         flowPropagateValueLVGLEvent(flowState, 0, 0, e);
+    }
+}
+
+static void event_handler_cb_font_obj1(lv_event_t *e) {
+    lv_event_code_t event = lv_event_get_code(e);
+    void *flowState = lv_event_get_user_data(e);
+    (void)flowState;
+    
+    if (event == LV_EVENT_CLICKED) {
+        e->user_data = (void *)0;
+        flowPropagateValueLVGLEvent(flowState, 4, 0, e);
     }
 }
 
@@ -69,8 +69,41 @@ static void event_handler_cb_banner_obj5(lv_event_t *e) {
 // Screens
 //
 
-void create_screen_danding() {
+void create_screen_test() {
     void *flowState = getFlowState(0, 0);
+    (void)flowState;
+    lv_obj_t *obj = lv_obj_create(0);
+    objects.test = obj;
+    lv_obj_set_pos(obj, 0, 0);
+    lv_obj_set_size(obj, 360, 360);
+    {
+        lv_obj_t *parent_obj = obj;
+        {
+            lv_obj_t *obj = lv_imagebutton_create(parent_obj);
+            objects.obj0 = obj;
+            lv_obj_set_pos(obj, 80, 17);
+            lv_obj_set_size(obj, LV_SIZE_CONTENT, 200);
+            lv_imagebutton_set_src(obj, LV_IMAGEBUTTON_STATE_RELEASED, NULL, &img_logo, NULL);
+            lv_obj_add_event_cb(obj, event_handler_cb_test_obj0, LV_EVENT_ALL, flowState);
+        }
+        {
+            lv_obj_t *obj = lv_keyboard_create(parent_obj);
+            lv_obj_set_pos(obj, 30, 180);
+            lv_obj_set_size(obj, 300, 120);
+            lv_obj_set_style_align(obj, LV_ALIGN_DEFAULT, LV_PART_MAIN | LV_STATE_DEFAULT);
+        }
+    }
+    
+    tick_screen_test();
+}
+
+void tick_screen_test() {
+    void *flowState = getFlowState(0, 0);
+    (void)flowState;
+}
+
+void create_screen_danding() {
+    void *flowState = getFlowState(0, 1);
     (void)flowState;
     lv_obj_t *obj = lv_obj_create(0);
     objects.danding = obj;
@@ -90,12 +123,12 @@ void create_screen_danding() {
 }
 
 void tick_screen_danding() {
-    void *flowState = getFlowState(0, 0);
+    void *flowState = getFlowState(0, 1);
     (void)flowState;
 }
 
 void create_screen_font() {
-    void *flowState = getFlowState(0, 1);
+    void *flowState = getFlowState(0, 2);
     (void)flowState;
     lv_obj_t *obj = lv_obj_create(0);
     objects.font = obj;
@@ -119,7 +152,7 @@ void create_screen_font() {
         }
         {
             lv_obj_t *obj = lv_label_create(parent_obj);
-            objects.obj1 = obj;
+            objects.obj2 = obj;
             lv_obj_set_pos(obj, 108, 33);
             lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             lv_obj_set_style_text_font(obj, &lv_font_montserrat_24, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -127,10 +160,10 @@ void create_screen_font() {
         }
         {
             lv_obj_t *obj = lv_button_create(parent_obj);
-            objects.obj0 = obj;
+            objects.obj1 = obj;
             lv_obj_set_pos(obj, 67, 102);
             lv_obj_set_size(obj, 226, 219);
-            lv_obj_add_event_cb(obj, event_handler_cb_font_obj0, LV_EVENT_ALL, flowState);
+            lv_obj_add_event_cb(obj, event_handler_cb_font_obj1, LV_EVENT_ALL, flowState);
             lv_obj_set_style_layout(obj, LV_LAYOUT_FLEX, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_flex_flow(obj, LV_FLEX_FLOW_ROW, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_flex_main_place(obj, LV_FLEX_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -151,50 +184,17 @@ void create_screen_font() {
 }
 
 void tick_screen_font() {
-    void *flowState = getFlowState(0, 1);
+    void *flowState = getFlowState(0, 2);
     (void)flowState;
     {
         const char *new_val = evalTextProperty(flowState, 3, 3, "Failed to evaluate Text in Label widget");
-        const char *cur_val = lv_label_get_text(objects.obj1);
+        const char *cur_val = lv_label_get_text(objects.obj2);
         if (strcmp(new_val, cur_val) != 0) {
-            tick_value_change_obj = objects.obj1;
-            lv_label_set_text(objects.obj1, new_val);
+            tick_value_change_obj = objects.obj2;
+            lv_label_set_text(objects.obj2, new_val);
             tick_value_change_obj = NULL;
         }
     }
-}
-
-void create_screen_test() {
-    void *flowState = getFlowState(0, 2);
-    (void)flowState;
-    lv_obj_t *obj = lv_obj_create(0);
-    objects.test = obj;
-    lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
-    {
-        lv_obj_t *parent_obj = obj;
-        {
-            lv_obj_t *obj = lv_imagebutton_create(parent_obj);
-            objects.obj2 = obj;
-            lv_obj_set_pos(obj, 80, 17);
-            lv_obj_set_size(obj, LV_SIZE_CONTENT, 200);
-            lv_imagebutton_set_src(obj, LV_IMAGEBUTTON_STATE_RELEASED, NULL, &img_logo, NULL);
-            lv_obj_add_event_cb(obj, event_handler_cb_test_obj2, LV_EVENT_ALL, flowState);
-        }
-        {
-            lv_obj_t *obj = lv_keyboard_create(parent_obj);
-            lv_obj_set_pos(obj, 30, 180);
-            lv_obj_set_size(obj, 300, 120);
-            lv_obj_set_style_align(obj, LV_ALIGN_DEFAULT, LV_PART_MAIN | LV_STATE_DEFAULT);
-        }
-    }
-    
-    tick_screen_test();
-}
-
-void tick_screen_test() {
-    void *flowState = getFlowState(0, 2);
-    (void)flowState;
 }
 
 void create_screen_main() {
@@ -322,9 +322,9 @@ void tick_screen_scroll() {
 
 typedef void (*tick_screen_func_t)();
 tick_screen_func_t tick_screen_funcs[] = {
+    tick_screen_test,
     tick_screen_danding,
     tick_screen_font,
-    tick_screen_test,
     tick_screen_main,
     tick_screen_banner,
     tick_screen_scroll,
@@ -425,9 +425,9 @@ void create_screens() {
     eez_flow_init_object_names(object_names, sizeof(object_names) / sizeof(const char *));
     
     // Create screens
+    create_screen_test();
     create_screen_danding();
     create_screen_font();
-    create_screen_test();
     create_screen_main();
     create_screen_banner();
     create_screen_scroll();
