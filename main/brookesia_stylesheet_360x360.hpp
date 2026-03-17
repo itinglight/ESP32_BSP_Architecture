@@ -29,7 +29,7 @@ constexpr ESP_Brookesia_StatusBarData_t CUSTOM_360_STATUS_BAR_DATA()
                 },
             },
         },
-        .icon_common_size = ESP_BROOKESIA_STYLE_SIZE_SQUARE_PERCENT(0),  // 不显示图标
+        .icon_common_size = ESP_BROOKESIA_STYLE_SIZE_SQUARE_PERCENT(40),  // 图标大小 40%
         .battery = {
             .area_index = 0,
             .icon_data = {},

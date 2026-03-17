@@ -2,6 +2,51 @@
 
 static const char *TAG = "LCD";
 
+// LEDC 背光通道配置
+#define LCD_LEDC_TIMER      LEDC_TIMER_0
+#define LCD_LEDC_CHANNEL    LEDC_CHANNEL_0
+#define LCD_LEDC_SPEED_MODE LEDC_LOW_SPEED_MODE
+#define LCD_LEDC_FREQ_HZ    5000
+#define LCD_LEDC_RESOLUTION LEDC_TIMER_10_BIT  // 0-1023
+
+static bool s_ledc_initialized = false;
+
+// LEDC 背光初始化（低电平亮 → 反转占空比）
+static void lcd_backlight_ledc_init(void)
+{
+    ledc_timer_config_t timer_cfg = {
+        .speed_mode      = LCD_LEDC_SPEED_MODE,
+        .duty_resolution = LCD_LEDC_RESOLUTION,
+        .timer_num       = LCD_LEDC_TIMER,
+        .freq_hz         = LCD_LEDC_FREQ_HZ,
+        .clk_cfg         = LEDC_AUTO_CLK,
+    };
+    ledc_timer_config(&timer_cfg);
+
+    ledc_channel_config_t ch_cfg = {
+        .gpio_num   = EXAMPLE_PIN_NUM_BK_LIGHT,
+        .speed_mode = LCD_LEDC_SPEED_MODE,
+        .channel    = LCD_LEDC_CHANNEL,
+        .timer_sel  = LCD_LEDC_TIMER,
+        .duty       = 0,   // 先设为 0，后续由 LCD_SetBacklight 设置
+        .hpoint     = 0,
+    };
+    ledc_channel_config(&ch_cfg);
+    s_ledc_initialized = true;
+}
+
+void LCD_SetBacklight(uint8_t percent)
+{
+    if (!s_ledc_initialized) {
+        lcd_backlight_ledc_init();
+    }
+    if (percent > 100) percent = 100;
+    // GPIO16 低电平亮：占空比越小越亮，需要反转
+    uint32_t duty = ((100 - percent) * ((1 << 10) - 1)) / 100;
+    ledc_set_duty(LCD_LEDC_SPEED_MODE, LCD_LEDC_CHANNEL, duty);
+    ledc_update_duty(LCD_LEDC_SPEED_MODE, LCD_LEDC_CHANNEL);
+}
+
 
 
 static bool example_on_color_trans_dome(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx)

@@ -13,6 +13,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "driver/ledc.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_lcd_st77916.h"
@@ -71,6 +72,7 @@ extern "C" {
 
 
 void LCD_Init(esp_lcd_panel_handle_t *panel_handle);
+void LCD_SetBacklight(uint8_t percent);  // 设置背光亮度 0-100%
 
 #ifdef __cplusplus
 }

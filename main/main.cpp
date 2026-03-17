@@ -13,12 +13,72 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
+#include "nvs_flash.h"
+#include "esp_netif.h"
+#include "esp_event.h"
+#include "esp_wifi.h"
+#include "esp_sntp.h"
 #include "led.h"
 #include "lcd.h"
 #include "touch.h"
 #include "lvgl.h"
 #include "ui.h"
 #include "esp_brookesia.hpp"
+#include "settings_app.hpp"
+#include "calculator_app.hpp"
+
+// ===== WiFi 配置（请修改为您的 WiFi 信息）=====
+#define WIFI_SSID     "your_wifi_ssid"
+#define WIFI_PASSWORD "your_wifi_password"
+// ==============================================
+
+static void wifi_event_handler(void *arg, esp_event_base_t event_base,
+                               int32_t event_id, void *event_data)
+{
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        // 断线后每 10 秒重连一次
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        esp_wifi_connect();
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        printf("WiFi connected, starting SNTP sync...\n");
+        // 配置 SNTP 服务器（中国 NTP 池）
+        esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "cn.pool.ntp.org");
+        esp_sntp_setservername(1, "ntp.aliyun.com");
+        esp_sntp_setservername(2, "pool.ntp.org");
+        esp_sntp_init();
+    }
+}
+
+static void wifi_sntp_init(void)
+{
+    // 先配置北京时区（CST = UTC+8）
+    setenv("TZ", "CST-8", 1);
+    tzset();
+
+    nvs_flash_init();
+    esp_netif_init();
+    esp_event_loop_create_default();
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_wifi_init(&cfg);
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                        &wifi_event_handler, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                        &wifi_event_handler, NULL, NULL);
+
+    wifi_config_t wifi_config = {};
+    strlcpy((char *)wifi_config.sta.ssid, WIFI_SSID, sizeof(wifi_config.sta.ssid));
+    strlcpy((char *)wifi_config.sta.password, WIFI_PASSWORD,
+            sizeof(wifi_config.sta.password));
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+    esp_wifi_start();
+    printf("WiFi init done, connecting to: %s\n", WIFI_SSID);
+}
 
 // Brookesia 示例应用
 #include "systems/phone/app_examples/simple_conf/src/phone_app_simple_conf.hpp"
@@ -44,6 +104,9 @@ static int current_min = 30;
 // 性能监控标签
 static lv_obj_t *perf_label = NULL;
 static uint32_t g_cpu_usage = 0; // CPU 使用率全局变量
+
+// 触摸指示圆点
+static lv_obj_t *touch_indicator = NULL;
 
 // 性能监控定时器回调
 static void perf_monitor_timer_cb(lv_timer_t *timer)
@@ -81,19 +144,19 @@ static void status_bar_clock_timer_cb(lv_timer_t *timer)
     if (status_bar == nullptr) {
         return;
     }
-    
-    // 手动累加时间（每 60 秒调用一次）
-    current_min++;
-    if (current_min >= 60) {
-        current_min = 0;
-        current_hour++;
-        if (current_hour >= 24) {
-            current_hour = 0;
-        }
+
+    // 直接从系统时钟读取北京时间（SNTP 同步后自动准确）
+    time_t now;
+    struct tm timeinfo;
+    time(&now);
+    localtime_r(&now, &timeinfo);
+
+    // 仅当分钟发生变化时才刷新（避免无意义重绘）
+    if (timeinfo.tm_hour != current_hour || timeinfo.tm_min != current_min) {
+        current_hour = timeinfo.tm_hour;
+        current_min  = timeinfo.tm_min;
+        status_bar->setClock(current_hour, current_min);
     }
-    
-    // 更新状态栏时钟
-    status_bar->setClock(current_hour, current_min);
 }
 
 // testAPP 类：启动 EEZ Studio UI
@@ -233,8 +296,11 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
     // 字节交换以模拟 RGB565_SWAPPED（修复 Brookesia 颜色问题）
     int w = offsetx2 - offsetx1 + 1;
     int h = offsety2 - offsety1 + 1;
-    uint16_t *px16 = (uint16_t *)px_map;
-    g_frame_count++;
+    
+    // 帧计数（使用临时变量避免 volatile 警告）
+    uint32_t temp = g_frame_count;
+    g_frame_count = temp + 1;
+    
     lv_draw_sw_rgb565_swap(px_map, w*h);
     
     // 将缓冲区的内容拷贝到显示器的特定区域
@@ -258,9 +324,20 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
         data->point.x = touch_point.x;
         data->point.y = touch_point.y;
         data->state = LV_INDEV_STATE_PRESSED;
+        
+        // 显示触摸指示圆点
+        if (touch_indicator != NULL) {
+            lv_obj_set_pos(touch_indicator, touch_point.x - 10, touch_point.y - 10);  // 圆点半径 10，居中对齐
+            lv_obj_clear_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);
+        }
     } else {
         // 触摸释放
         data->state = LV_INDEV_STATE_RELEASED;
+        
+        // 隐藏触摸指示圆点
+        if (touch_indicator != NULL) {
+            lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 
@@ -285,13 +362,43 @@ static void lvgl_task(void *arg)
         return;
     }
 
-    // 添加自定义样式表（并在其中启用 360x360 优化配置和电池百分比）
-    // 注意：需要使用 new 分配，因为 phone 会接管指针
-    // 如果找不到默认宏，请检查头文件包含
+    // 从默认深色样式表开始，只修改必要的字段
+    // 注意：绝对不能替换整个 status_bar.data！
+    // beginWifi()/beginBattery() 无论 enable 标志如何都会被调用，并访问 icon_data 中的图片指针。
+    // 若 icon_data = {} (image_num=0)，则 image_objs[0] 越界崩溃。
+    // 因此必须保留默认样式表中有效的 WiFi/Battery icon_data。
     ESP_Brookesia_PhoneStylesheet_t *custom_stylesheet = new ESP_Brookesia_PhoneStylesheet_t(ESP_BROOKESIA_PHONE_DEFAULT_DARK_STYLESHEET());
-    custom_stylesheet->home.status_bar.data = CUSTOM_360_STATUS_BAR_DATA();
+    {
+        auto &sb = custom_stylesheet->home.status_bar.data;
+        // 状态栏尺寸：高度 12% 约 43px，禁用 min/max 约束
+        sb.main.size = ESP_BROOKESIA_STYLE_SIZE_RECT_PERCENT(100, 12);
+        sb.flags.enable_main_size_min = 0;
+        sb.flags.enable_main_size_max = 0;
+        sb.main.background_color = ESP_BROOKESIA_STYLE_COLOR(0x38393A);
+        sb.main.text_font = ESP_BROOKESIA_STYLE_FONT_HEIGHT_PERCENT(60);
+        sb.main.text_color = ESP_BROOKESIA_STYLE_COLOR(0xFFFFFF);
+        // 将 area 改为单区域、居中对齐，使时钟显示在正中间
+        // icon_data/wifi/battery 字段保持默认值（不动），否则会崩溃
+        sb.area.num = 1;
+        sb.area.data[0].size = ESP_BROOKESIA_STYLE_SIZE_RECT_PERCENT(100, 100);
+        sb.area.data[0].layout_column_align = ESP_BROOKESIA_STATUS_BAR_AREA_ALIGN_CENTER;
+        sb.area.data[0].layout_column_start_offset = 0;
+        sb.area.data[0].layout_column_pad = 0;
+        // 时钟在 area 0（唯一区域），battery/wifi 也指向 area 0 但被禁用
+        sb.clock.area_index = 0;
+        sb.battery.area_index = 0;
+        sb.wifi.area_index = 0;
+        // 禁用 Battery 和 WiFi 图标，只显示时钟
+        sb.flags.enable_battery_icon = 0;
+        sb.flags.enable_battery_icon_common_size = 0;
+        sb.flags.enable_battery_label = 0;
+        sb.flags.enable_wifi_icon = 0;
+        sb.flags.enable_wifi_icon_common_size = 0;
+        sb.flags.enable_clock = 1;
+    }
     phone->addStylesheet(custom_stylesheet);
-    
+    phone->activateStylesheet(custom_stylesheet);  // 必须激活才能生效
+
     if (!phone->begin()) {
         printf("Failed to initialize Brookesia Phone\n");
         delete phone;
@@ -339,7 +446,25 @@ static void lvgl_task(void *arg)
         printf("Failed to install Complex Conf app\n");
         delete complex_conf;
     }
-    
+
+    // 3. 设置 APP（WiFi 连接 + 屏幕亮度）
+    SettingsApp *settings_app = new SettingsApp();
+    if (!phone->installApp(settings_app)) {
+        printf("Failed to install Settings APP\n");
+        delete settings_app;
+    } else {
+        printf("Settings APP installed successfully\n");
+    }
+
+    // 4. 计算器 APP
+    CalculatorApp *calc_app = new CalculatorApp();
+    if (!phone->installApp(calc_app)) {
+        printf("Failed to install Calculator APP\n");
+        delete calc_app;
+    } else {
+        printf("Calculator APP installed successfully\n");
+    }
+
     printf("All apps installed successfully\n");
     
     // 配置状态栏：参考 Waveshare 示例代码
@@ -360,15 +485,16 @@ static void lvgl_task(void *arg)
         // 设置时钟为 24 小时格式
         bool ret = status_bar->setClockFormat(ESP_Brookesia_StatusBar::ClockFormat::FORMAT_24H);
         printf("setClockFormat returned: %d\n", ret);
-        
-        // 设置初始时间
-        time_t now = 10 * 3600 + 30 * 60;  // 设置为 10:30
+
+        // 读取系统时间（SNTP 同步后即为真实北京时间，未同步前显示 8:00，等待同步）
+        time_t now;
         struct tm timeinfo;
+        time(&now);
         localtime_r(&now, &timeinfo);
-        ret = status_bar->setClock(timeinfo.tm_hour, timeinfo.tm_min);
-        printf("setClock(%02d:%02d) returned: %d\n", timeinfo.tm_hour, timeinfo.tm_min, ret);
         current_hour = timeinfo.tm_hour;
-        current_min = timeinfo.tm_min;
+        current_min  = timeinfo.tm_min;
+        ret = status_bar->setClock(current_hour, current_min);
+        printf("setClock(%02d:%02d) returned: %d\n", current_hour, current_min, ret);
         
         // 注意：360x360 自定义样式表已禁用电池和 WiFi 图标（屏幕太小）
         // 如果需要显示，可以在样式表中启用
@@ -392,7 +518,7 @@ static void lvgl_task(void *arg)
     lv_label_set_text(perf_label, "FPS:-- CPU:--");
     lv_obj_set_style_text_color(perf_label, lv_color_hex(0x00FF00), 0);  // 绿色
     lv_obj_set_style_text_font(perf_label, &lv_font_montserrat_14, 0);
-    lv_obj_align(perf_label, LV_ALIGN_TOP_MID, 0, 45);  // 顶部居中，避开 Status Bar（通常高度为 30-40px）
+    lv_obj_align(perf_label, LV_ALIGN_TOP_MID, 0, 70);  // 顶部居中，y=70 避开圆形屏幕边缘裁切区域
     
     // 添加半透明背景以保证可读性
     lv_obj_set_style_bg_opa(perf_label, LV_OPA_50, 0);
@@ -407,6 +533,21 @@ static void lvgl_task(void *arg)
     // 创建性能监控定时器（每 100ms 更新一次统计）
     lv_timer_create(perf_monitor_timer_cb, 100, NULL);
     printf("Performance monitor timer created\n");
+    
+    // 创建触摸指示圆点（使用 layer_top，始终在最顶层）
+    touch_indicator = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(touch_indicator, 20, 20);  // 圆点直径 20px
+    lv_obj_set_style_radius(touch_indicator, LV_RADIUS_CIRCLE, 0);  // 圆形
+    lv_obj_set_style_bg_color(touch_indicator, lv_color_hex(0xFF0000), 0);  // 红色
+    lv_obj_set_style_bg_opa(touch_indicator, LV_OPA_70, 0);  // 70% 透明度
+    lv_obj_set_style_border_width(touch_indicator, 2, 0);  // 2px 边框
+    lv_obj_set_style_border_color(touch_indicator, lv_color_hex(0xFFFFFF), 0);  // 白色边框
+    lv_obj_set_style_border_opa(touch_indicator, LV_OPA_COVER, 0);
+    lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);  // 初始隐藏
+    lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_FLOATING);  // 浮动层
+    lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_CLICKABLE);  // 不可点击，避免阻挡触摸
+    lv_obj_clear_flag(touch_indicator, LV_OBJ_FLAG_CLICKABLE);
+    printf("Touch indicator created on layer_top\n");
     
     // LVGL 主循环
     while (1) {
@@ -447,6 +588,9 @@ extern "C" void app_main(void)
 {
     printf("Hello world!\n");
     led_init();
+
+    // 初始化 WiFi 并启动 SNTP 时间同步（北京时间 CST+8）
+    wifi_sntp_init();
 
     // 初始化 LCD
     esp_lcd_panel_handle_t panel_handle = NULL;
