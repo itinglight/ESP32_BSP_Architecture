@@ -245,9 +245,9 @@ static const st77916_lcd_init_cmd_t lcd_init_cmds[] = {
     {0xD9, (uint8_t[]){0xAA}, 1, 0},
     {0xF3, (uint8_t[]){0x01}, 1, 0},
     {0xF0, (uint8_t[]){0x00}, 1, 0},
-    {0x36, (uint8_t[]){0x00}, 1, 0},      // MADCTL: BGR=0, 使用RGB顺序（修复红蓝互换）
+    {0x36, (uint8_t[]){0x00}, 1, 0},      // MADCTL: BGR=0, 使用RGB顺序
     {0x3A, (uint8_t[]){0x55}, 1, 0},
-    {0x21, (uint8_t[]){0x00}, 1, 0},
+    {0x20, (uint8_t[]){0x00}, 1, 0},      // INVOFF: 关闭颜色反转（lv_draw_sw_rgb565_swap 已处理字节序）
     {0x11, (uint8_t[]){0x00}, 1, 120},
     {0x29, (uint8_t[]){0x00}, 1, 0}
 };
@@ -255,66 +255,68 @@ static const st77916_lcd_init_cmd_t lcd_init_cmds[] = {
 
 void LCD_Init(esp_lcd_panel_handle_t *panel_handle)
 {
-     spi_bus_config_t buscfg = {
-    .sclk_io_num = EXAMPLE_PIN_NUM_SCLK,  // 连接 LCD SCK（SCL） 信号的 IO 编号
-    .mosi_io_num = EXAMPLE_PIN_NUM_MOSI,  // 连接 LCD MOSI（SDO、SDA） 信号的 IO 编号
-    .miso_io_num = EXAMPLE_PIN_NUM_MISO,  // 连接 LCD MISO（SDI） 信号的 IO 编号，如果不需要从 LCD 读取数据，可以设为 `-1`
-    .quadwp_io_num = -1,                  // 必须设置且为 `-1`
-    .quadhd_io_num = -1,                  // 必须设置且为 `-1`
-    .max_transfer_sz = EXAMPLE_LCD_H_RES * 80 * sizeof(uint16_t), // 表示 SPI 单次传输允许的最大字节数上限，通常设为全屏大小即可
+    // 步骤零：配置 QSPI 模式选择引脚（GPIO10=H, GPIO9=L → QSPI 模式）
+    ESP_LOGI(TAG, "Configure LCD QSPI mode GPIOs");
+    gpio_config_t lcd_mode_gpio_config = {
+        .mode = GPIO_MODE_OUTPUT,
+        .pin_bit_mask = (1ULL << EXAMPLE_PIN_NUM_LCD_MODE_H) | (1ULL << EXAMPLE_PIN_NUM_LCD_MODE_L),
     };
+    ESP_ERROR_CHECK(gpio_config(&lcd_mode_gpio_config));
+    ESP_ERROR_CHECK(gpio_set_level(EXAMPLE_PIN_NUM_LCD_MODE_H, 1));
+    ESP_ERROR_CHECK(gpio_set_level(EXAMPLE_PIN_NUM_LCD_MODE_L, 0));
+
+    // 步骤一：配置背光引脚（LEDA=GPIO42 高电平，LEDK=GPIO20 低电平点亮）
+    ESP_LOGI(TAG, "Configure backlight GPIOs");
+    gpio_config_t bk_gpio_config = {
+        .mode = GPIO_MODE_OUTPUT,
+        .pin_bit_mask = (1ULL << EXAMPLE_PIN_NUM_BK_LEDA) | (1ULL << EXAMPLE_PIN_NUM_BK_LIGHT),
+    };
+    ESP_ERROR_CHECK(gpio_config(&bk_gpio_config));
+    ESP_ERROR_CHECK(gpio_set_level(EXAMPLE_PIN_NUM_BK_LEDA, 1));
+    ESP_ERROR_CHECK(gpio_set_level(EXAMPLE_PIN_NUM_BK_LIGHT, 0));
+    ESP_LOGI(TAG, "Backlight ON");
+
+    // 步骤二：初始化 QSPI 总线
+    ESP_LOGI(TAG, "Initialize QSPI bus");
+    const spi_bus_config_t buscfg = ST77916_PANEL_BUS_QSPI_CONFIG(
+        EXAMPLE_PIN_NUM_SCLK,
+        EXAMPLE_PIN_NUM_LCD_DATA0,
+        EXAMPLE_PIN_NUM_LCD_DATA1,
+        EXAMPLE_PIN_NUM_LCD_DATA2,
+        EXAMPLE_PIN_NUM_LCD_DATA3,
+        EXAMPLE_LCD_H_RES * 80 * sizeof(uint16_t));
     ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO));
-                                            // 第 1 个参数表示使用的 SPI 主机 ID，和后续创建接口设备时保持一致
-                                            // 第 3 个参数表示使用的 DMA 通道号，默认设置为 `SPI_DMA_CH_AUTO` 即可
-    
-    //步骤二：创建 SPI 接口设备
-    void *example_user_ctx = NULL;
+
+    // 步骤三：创建 QSPI 接口设备
+    ESP_LOGI(TAG, "Install panel IO");
     esp_lcd_panel_io_handle_t io_handle = NULL;
-    esp_lcd_panel_io_spi_config_t io_config = {
-        .dc_gpio_num = EXAMPLE_PIN_NUM_LCD_DC,    // 连接 LCD DC（RS） 信号的 IO 编号，可以设为 `-1` 表示不使用
-        .cs_gpio_num = EXAMPLE_PIN_NUM_LCD_CS,    // 连接 LCD CS 信号的 IO 编号，可以设为 `-1` 表示不使用
-        .pclk_hz = EXAMPLE_LCD_PIXEL_CLOCK_HZ,    // SPI 的时钟频率（Hz），ESP 最高支持 80M（SPI_MASTER_FREQ_80M）
-                                                // 需根据 LCD 驱动 IC 的数据手册确定其最大值
-        .lcd_cmd_bits = EXAMPLE_LCD_CMD_BITS,     // 单位 LCD 命令的比特数，应为 8 的整数倍
-        .lcd_param_bits = EXAMPLE_LCD_PARAM_BITS, // 单位 LCD 参数的比特数，应为 8 的整数倍
-        .spi_mode = 0,                            // SPI 模式（0-3），需根据 LCD 驱动 IC 的数据手册以及硬件的配置确定（如 IM[3:0]）
-        .trans_queue_depth = 10,                  // SPI 设备传输数据的队列深度，一般设为 10 即可
-        .on_color_trans_done = example_on_color_trans_dome,   // 单次调用 `esp_lcd_panel_draw_bitmap()` 传输完成后的回调函数
-        .user_ctx = &example_user_ctx,            // 传给回调函数的用户参数
-        .flags = {    // 以下为 SPI 时序的相关参数，需根据 LCD 驱动 IC 的数据手册以及硬件的配置确定
-            .sio_mode = 0,    // 通过一根数据线（MOSI）读写数据，0: Interface I 型，1: Interface II 型
-        },
-    };
+    const esp_lcd_panel_io_spi_config_t io_config = ST77916_PANEL_IO_QSPI_CONFIG(
+        EXAMPLE_PIN_NUM_LCD_CS,
+        example_on_color_trans_dome,
+        NULL);
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config, &io_handle));
 
-    //步骤三：创建 LCD 驱动设备
-
-    // esp_lcd_panel_handle_t panel_handle = NULL;
+    // 步骤四：创建 LCD 驱动设备
     ESP_LOGI(TAG, "Install ST77916 panel driver");
-
-    st77916_vendor_config_t vendor_config = { // 用于替换驱动组件中的初始化命令及参数
-        .init_cmds = lcd_init_cmds,         // Uncomment these line if use custom initialization commands
+    st77916_vendor_config_t vendor_config = {
+        .init_cmds = lcd_init_cmds,
         .init_cmds_size = sizeof(lcd_init_cmds) / sizeof(st77916_lcd_init_cmd_t),
         .flags = {
-            .use_qspi_interface = 0,
+            .use_qspi_interface = 1,
         },
     };
-
 
     esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = EXAMPLE_PIN_NUM_LCD_RST,
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,   // 强制RGB顺序（配合MADCTL）
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
         .bits_per_pixel = EXAMPLE_LCD_BIT_PER_PIXEL,
         .vendor_config = &vendor_config,
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_st77916(io_handle, &panel_config, panel_handle));
 
     /* 初始化 LCD 设备 */
-    ESP_ERROR_CHECK(esp_lcd_panel_reset(*panel_handle)); //若设备连接了复位引脚，则通过该引脚进行硬件复位，否则通过命令 LCD_CMD_SWRESET(01h) 进行软件复位。
-    ESP_ERROR_CHECK(esp_lcd_panel_init(*panel_handle)); //通过发送一系列的命令及参数来初始化 LCD 设备。
-    // ESP_ERROR_CHECK(esp_lcd_panel_invert_color(*panel_handle, true));   // 配置3：关闭颜色反转
-    // ESP_ERROR_CHECK(esp_lcd_panel_mirror(*panel_handle, true, true));
-    // ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(*panel_handle, true));
-    // ESP_ERROR_CHECK(esp_lcd_panel_set_gap(*panel_handle, 0, 0)); //通过软件修改画图时的起始和终止坐标，从而实现画图的偏移。
+    ESP_ERROR_CHECK(esp_lcd_panel_reset(*panel_handle));
+    ESP_ERROR_CHECK(esp_lcd_panel_init(*panel_handle));
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(*panel_handle, true)); // INVON：使内容可见（与 lv_draw_sw_rgb565_swap 配合）
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(*panel_handle, true));
 }

@@ -7,11 +7,12 @@
 extern "C" {
 #endif
 
-// 触摸屏引脚定义 - 根据实际硬件修改
-#define TOUCH_I2C_SCL           GPIO_NUM_10
-#define TOUCH_I2C_SDA           GPIO_NUM_9
-#define TOUCH_I2C_INT           GPIO_NUM_12  // 如果使用中断，修改为实际引脚
-#define TOUCH_I2C_RST           GPIO_NUM_11  // 如果使用复位，修改为实际引脚
+// 触摸屏引脚定义
+// TP_SCL=GPIO38, TP_SDA=GPIO37, TP_RESET=GPIO36, TP_INT=GPIO35
+#define TOUCH_I2C_SCL           GPIO_NUM_38
+#define TOUCH_I2C_SDA           GPIO_NUM_37
+#define TOUCH_I2C_INT           GPIO_NUM_35
+#define TOUCH_I2C_RST           GPIO_NUM_36
 
 // I2C 总线配置
 #define TOUCH_I2C_CLK_SPEED_HZ  400000

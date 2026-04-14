@@ -96,6 +96,7 @@ static void wifi_sntp_init(void)
 static volatile uint32_t g_frame_count=0; extern "C" void lv_draw_sw_rgb565_swap(void*,uint32_t); static lv_display_t *lvgl_display = NULL;
 static ESP_Brookesia_Phone *phone = NULL;
 static bool eez_ui_active = false;
+static lv_indev_t *lvgl_touch_indev = NULL;
 
 // 当前时钟状态
 static int current_hour = 10;
@@ -399,6 +400,9 @@ static void lvgl_task(void *arg)
     phone->addStylesheet(custom_stylesheet);
     phone->activateStylesheet(custom_stylesheet);  // 必须激活才能生效
 
+    // 绑定触摸设备（必须在 begin() 前调用，否则 Gesture 无法工作，主界面应用图标不响应）
+    phone->setTouchDevice(lvgl_touch_indev);
+
     if (!phone->begin()) {
         printf("Failed to initialize Brookesia Phone\n");
         delete phone;
@@ -548,7 +552,11 @@ static void lvgl_task(void *arg)
     lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_CLICKABLE);  // 不可点击，避免阻挡触摸
     lv_obj_clear_flag(touch_indicator, LV_OBJ_FLAG_CLICKABLE);
     printf("Touch indicator created on layer_top\n");
-    
+
+    // 强制首帧渲染：确保 Brookesia home screen 立即绘制到屏幕
+    lv_obj_invalidate(lv_scr_act());
+    lv_refr_now(lvgl_display);
+
     // LVGL 主循环
     while (1) {
         int64_t start_time = esp_timer_get_time();
@@ -625,10 +633,11 @@ extern "C" void app_main(void)
     printf("Touch initialized\n");
 
     // 注册 LVGL 输入设备（触摸）
-    lv_indev_t *touch_indev = lv_indev_create();
-    lv_indev_set_type(touch_indev, LV_INDEV_TYPE_POINTER);
-    lv_indev_set_read_cb(touch_indev, lvgl_touch_read_cb);
-    lv_indev_set_user_data(touch_indev, touch_handle);
+    lvgl_touch_indev = lv_indev_create();
+    lv_indev_set_type(lvgl_touch_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(lvgl_touch_indev, lvgl_touch_read_cb);
+    lv_indev_set_user_data(lvgl_touch_indev, touch_handle);
+    lv_indev_set_display(lvgl_touch_indev, lvgl_display);
     printf("Touch input device registered\n");
 
     // 创建 LVGL tick 任务（优先级降低到 2 避免卡死 IDLE 任务）
