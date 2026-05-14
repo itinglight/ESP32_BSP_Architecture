@@ -15,6 +15,7 @@
     "ui.h",
     "ui_font_cn_24.c",
     "ui_image_danding2.c",
+    "ui_image_danding_bg.c",
     "ui_image_logo.c",
     "vars.h"
   ]

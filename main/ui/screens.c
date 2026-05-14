@@ -75,7 +75,7 @@ void create_screen_test() {
     lv_obj_t *obj = lv_obj_create(0);
     objects.test = obj;
     lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_size(obj, 466, 466);
     {
         lv_obj_t *parent_obj = obj;
         {
@@ -108,14 +108,14 @@ void create_screen_danding() {
     lv_obj_t *obj = lv_obj_create(0);
     objects.danding = obj;
     lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_size(obj, 466, 466);
     {
         lv_obj_t *parent_obj = obj;
         {
             lv_obj_t *obj = lv_image_create(parent_obj);
-            lv_obj_set_pos(obj, -3, -1);
+            lv_obj_set_pos(obj, 0, 0);
             lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_image_set_src(obj, &img_danding2);
+            lv_image_set_src(obj, &img_danding_bg);
         }
     }
     
@@ -133,7 +133,7 @@ void create_screen_font() {
     lv_obj_t *obj = lv_obj_create(0);
     objects.font = obj;
     lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_size(obj, 466, 466);
     {
         lv_obj_t *parent_obj = obj;
         {
@@ -203,7 +203,7 @@ void create_screen_main() {
     lv_obj_t *obj = lv_obj_create(0);
     objects.main = obj;
     lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_size(obj, 466, 466);
     lv_obj_set_style_bg_color(obj, lv_color_hex(0xffffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
     {
         lv_obj_t *parent_obj = obj;
@@ -258,26 +258,26 @@ void create_screen_banner() {
     lv_obj_t *obj = lv_obj_create(0);
     objects.banner = obj;
     lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_size(obj, 466, 466);
     {
         lv_obj_t *parent_obj = obj;
         {
             lv_obj_t *obj = lv_arc_create(parent_obj);
-            lv_obj_set_pos(obj, 75, 77);
-            lv_obj_set_size(obj, 231, 214);
+            lv_obj_set_pos(obj, 84, 44);
+            lv_obj_set_size(obj, 298, 252);
             lv_arc_set_value(obj, 25);
         }
         {
             lv_obj_t *obj = lv_button_create(parent_obj);
             objects.obj5 = obj;
-            lv_obj_set_pos(obj, 112, 279);
+            lv_obj_set_pos(obj, 153, 360);
             lv_obj_set_size(obj, 137, 50);
             lv_obj_add_event_cb(obj, event_handler_cb_banner_obj5, LV_EVENT_ALL, flowState);
             {
                 lv_obj_t *parent_obj = obj;
                 {
                     lv_obj_t *obj = lv_label_create(parent_obj);
-                    lv_obj_set_pos(obj, 0, 0);
+                    lv_obj_set_pos(obj, 35, 33);
                     lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
                     lv_obj_set_style_align(obj, LV_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_label_set_text(obj, "back");
@@ -300,7 +300,7 @@ void create_screen_scroll() {
     lv_obj_t *obj = lv_obj_create(0);
     objects.scroll = obj;
     lv_obj_set_pos(obj, 0, 0);
-    lv_obj_set_size(obj, 360, 360);
+    lv_obj_set_size(obj, 466, 466);
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_ACTIVE);
     lv_obj_set_scroll_dir(obj, LV_DIR_ALL);
     {

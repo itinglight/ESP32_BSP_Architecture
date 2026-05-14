@@ -7,21 +7,15 @@
 extern "C" {
 #endif
 
-// 触摸屏引脚定义
-// TP_SCL=GPIO38, TP_SDA=GPIO37, TP_RESET=GPIO36, TP_INT=GPIO35
+// CST9217 I2C 引脚
+// TP_SCL=GPIO38, TP_SDA=GPIO39, TP_INT=GPIO8, TP_RESET=GPIO17
 #define TOUCH_I2C_SCL           GPIO_NUM_38
-#define TOUCH_I2C_SDA           GPIO_NUM_37
-#define TOUCH_I2C_INT           GPIO_NUM_35
-#define TOUCH_I2C_RST           GPIO_NUM_36
+#define TOUCH_I2C_SDA           GPIO_NUM_39
+#define TOUCH_I2C_INT           GPIO_NUM_8
+#define TOUCH_I2C_RST           GPIO_NUM_17
 
-// I2C 总线配置
 #define TOUCH_I2C_CLK_SPEED_HZ  400000
 
-/**
- * @brief 初始化 CST816S 触摸驱动
- * 
- * @param touch_handle 触摸句柄指针，初始化成功后返回句柄
- */
 void Touch_Init(esp_lcd_touch_handle_t *touch_handle);
 
 #ifdef __cplusplus

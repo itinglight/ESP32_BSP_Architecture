@@ -22,3 +22,4 @@ public:
     static void on_key(lv_event_t *e);
     static void update_display(void);
 };
+  

@@ -16,8 +16,11 @@ public:
 protected:
     bool run(void) override;
     bool back(void) override;
+    bool close(void) override;
 
 private:
+    static void cleanup(void);
+
     // 页面切换
     static void on_wifi_tab(lv_event_t *e);
     static void on_brightness_tab(lv_event_t *e);

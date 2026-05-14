@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -m idf_component_manager search cst9217)",
+      "Bash(compote component *)",
+      "Bash(curl -s \"https://components.espressif.com/api/search/?q=cst9217\")",
+      "Bash(curl -s \"https://components.espressif.com/api/search/?q=co5300\")",
+      "Bash(curl -s \"https://components.espressif.com/api/components/?search=co5300\")",
+      "Bash(python3 -m json.tool)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(curl -s -L \"https://raw.githubusercontent.com/lieff/minimp3/master/minimp3.h\" -o /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/main/minimp3.h)",
+      "WebFetch(domain:components.espressif.com)",
+      "Bash(sed -i '' 's/# CONFIG_LV_FONT_MONTSERRAT_24 is not set/CONFIG_LV_FONT_MONTSERRAT_24=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_LV_USE_QRCODE is not set/CONFIG_LV_USE_QRCODE=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_SPIRAM is not set/CONFIG_SPIRAM=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_ESP32S3_SPIRAM_SUPPORT is not set/CONFIG_ESP32S3_SPIRAM_SUPPORT=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 1084d /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_SPIRAM_SPEED_40M is not set/CONFIG_SPIRAM_SPEED_40M=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_SPIRAM_SPEED=80/CONFIG_SPIRAM_SPEED=40/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_SPIRAM_SPEED_40M=y/CONFIG_SPIRAM_SPEED_80M=y/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_SPIRAM_SPEED=40/CONFIG_SPIRAM_SPEED=80/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_SPIRAM_FETCH_INSTRUCTIONS is not set/CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_SPIRAM_RODATA is not set/CONFIG_SPIRAM_RODATA=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(grep -n \"CORE_CLOCK\\\\|EXPECTED_CORE\\\\|FLASH_MODULE_CLOCK\\\\|PSRAM_MODULE_CLOCK\" \\\\ *)",
+      "Read(//Users/itinglight/devSDK/esp-idf/components/esp_hw_support/mspi_timing_tuning/port/esp32s3/**)",
+      "Bash(sed -i '' 's/CONFIG_ESPTOOLPY_FLASHFREQ_120M=y/# CONFIG_ESPTOOLPY_FLASHFREQ_120M is not set/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_ESPTOOLPY_FLASHFREQ_80M is not set/CONFIG_ESPTOOLPY_FLASHFREQ_80M=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_SPIRAM_SPEED_120M=y/CONFIG_SPIRAM_SPEED_80M=y/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_SPIRAM_SPEED=120/CONFIG_SPIRAM_SPEED=80/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_LV_DEF_REFR_PERIOD=33/CONFIG_LV_DEF_REFR_PERIOD=15/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/CONFIG_LV_OS_NONE=y/# CONFIG_LV_OS_NONE is not set/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_LV_OS_FREERTOS is not set/CONFIG_LV_OS_FREERTOS=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_LV_USE_OS=0/CONFIG_LV_USE_OS=4/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/CONFIG_LV_OS_FREERTOS=y/# CONFIG_LV_OS_FREERTOS is not set/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' 's/# CONFIG_LV_OS_NONE is not set/CONFIG_LV_OS_NONE=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_LV_USE_OS=2/CONFIG_LV_USE_OS=0/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(sed -i '' s/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)"
+    ]
+  }
+}

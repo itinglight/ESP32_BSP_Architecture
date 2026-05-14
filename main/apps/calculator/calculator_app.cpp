@@ -9,6 +9,7 @@
 #include "lvgl.h"
 #include "esp_brookesia.hpp"
 #include "calculator_app.hpp"
+#include "app_icons.hpp"
 
 // ──────────────────────────────────────────────
 // 内部状态
@@ -133,7 +134,7 @@ void CalculatorApp::on_key(lv_event_t *e)
             case '*': result = s_operand1 * s_operand2; break;
             case '/':
                 if (s_operand2 == 0.0) {
-                    strncpy(s_display_buf, "除数不能为0", sizeof(s_display_buf));
+                    strncpy(s_display_buf, "Divide by zero", sizeof(s_display_buf));
                     s_operator     = 0;
                     s_new_input    = true;
                     s_result_shown = true;
@@ -212,7 +213,7 @@ static void make_key(lv_obj_t *parent, const char *label_text, const char *key_d
                      lv_color_t bg_col, lv_coord_t btn_w = 58)
 {
     lv_obj_t *btn = lv_btn_create(parent);
-    lv_obj_set_size(btn, btn_w, 32);
+    lv_obj_set_size(btn, btn_w, 44);
     lv_obj_set_style_radius(btn, 10, 0);
     lv_obj_set_style_bg_color(btn, bg_col, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
@@ -231,7 +232,7 @@ static void make_key(lv_obj_t *parent, const char *label_text, const char *key_d
 // APP 构造
 // ──────────────────────────────────────────────
 CalculatorApp::CalculatorApp()
-    : ESP_Brookesia_PhoneApp("Calc", &esp_brookesia_image_large_app_launcher_default_112_112, true, false, false)
+    : ESP_Brookesia_PhoneApp("Calculator", &app_icon_calculator, true, false, false)
 {}
 
 // ──────────────────────────────────────────────
@@ -253,41 +254,41 @@ bool CalculatorApp::run(void)
     lv_obj_set_style_pad_all(scr, 0, 0);
 
     // ════════════════════════════════════════════════
-    // 360×360 圆形屏安全区域：圆心(180,180) 半径180
+    // 466×466 圆形屏安全区域：圆心(233,233) 半径233
     //
-    //  安全矩形: x=55~305(宽250), y=55~300(高245)
-    //  角点验证: √(125²+125²)=176.8 < 180 ✓
-    //            √(125²+120²)=173.2 < 180 ✓
+    //  按键区: x=83~383(宽300), y=158~406(高248)
+    //  角点验证: √(150²+173²)=√(22500+29929)=√52429≈229 < 233 ✓
+    //  每键宽=(300-3×6)/4=70.5→70px; 5行高=(248-4×8)/5=42px
+    //  宽0键=70×2+6=146px
     // ════════════════════════════════════════════════
 
-    // ── 表达式小标签 (居中，右对齐，y=57)
+    // ── 表达式小标签 (居中，右对齐，y=68)
     s_expr_lbl = lv_label_create(scr);
     lv_label_set_text(s_expr_lbl, "");
     lv_obj_set_style_text_color(s_expr_lbl, lv_color_hex(0x8E8E93), 0);
-    lv_obj_set_style_text_font(s_expr_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_size(s_expr_lbl, 220, 16);
+    lv_obj_set_style_text_font(s_expr_lbl, &lv_font_montserrat_18, 0);
+    lv_obj_set_size(s_expr_lbl, 300, 22);
     lv_obj_set_style_text_align(s_expr_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(s_expr_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_align(s_expr_lbl, LV_ALIGN_TOP_MID, 0, 57);
+    lv_obj_align(s_expr_lbl, LV_ALIGN_TOP_MID, 0, 68);
 
-    // ── 主数字显示 (居中，右对齐，y=76)
-    //  角点(300,76): √(120²+104²)=158.7 < 180 ✓
+    // ── 主数字显示 (居中，右对齐，y=96)
     s_display = lv_label_create(scr);
     lv_label_set_text(s_display, "0");
     lv_obj_set_style_text_color(s_display, lv_color_white(), 0);
     lv_obj_set_style_text_font(s_display, &lv_font_montserrat_24, 0);
-    lv_obj_set_size(s_display, 240, 30);
+    lv_obj_set_size(s_display, 320, 36);
     lv_obj_set_style_text_align(s_display, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(s_display, LV_LABEL_LONG_DOT);
-    lv_obj_align(s_display, LV_ALIGN_TOP_MID, 0, 76);
+    lv_obj_align(s_display, LV_ALIGN_TOP_MID, 0, 96);
 
-    // ── 分隔线 (y=110)
+    // ── 分隔线 (y=140)
     lv_obj_t *sep = lv_obj_create(scr);
-    lv_obj_set_size(sep, 250, 2);
+    lv_obj_set_size(sep, 320, 2);
     lv_obj_set_style_bg_color(sep, lv_color_hex(0x3A3A3C), 0);
     lv_obj_set_style_border_width(sep, 0, 0);
     lv_obj_set_style_pad_all(sep, 0, 0);
-    lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, 110);
+    lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, 140);
 
     // ── 颜色
     lv_color_t c_func = lv_color_hex(0x636366);
@@ -295,23 +296,22 @@ bool CalculatorApp::run(void)
     lv_color_t c_num  = lv_color_hex(0x3A3A3C);
 
     // ── 按键容器 ─────────────────────────────
-    // pos=(55,116), size=(250×184)
-    // 底部: y=116+184=300; 角点(55,300)→√(125²+120²)=173 < 180 ✓
-    // 5行×32px + 4间距×6px = 160+24 = 184px ✓
-    // 每键宽=(250-3×6)/4 = 58px; 宽0键=58×2+6=122px
+    // pos=(83,150), size=(300×256)
+    // 5行×44px + 4间距×8px = 220+32 = 252px
+    // 每键宽=(300-3×6)/4=70px; 宽0键=70×2+6=146px
     lv_obj_t *pad = lv_obj_create(scr);
-    lv_obj_set_pos(pad, 55, 116);
-    lv_obj_set_size(pad, 250, 184);
+    lv_obj_set_pos(pad, 83, 150);
+    lv_obj_set_size(pad, 300, 252);
     lv_obj_set_style_bg_opa(pad, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(pad, 0, 0);
     lv_obj_set_style_pad_all(pad, 0, 0);
     lv_obj_set_flex_flow(pad, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(pad, 6, 0);
+    lv_obj_set_style_pad_row(pad, 8, 0);
     lv_obj_clear_flag(pad, LV_OBJ_FLAG_SCROLLABLE);
 
     auto make_row = [&](lv_obj_t *parent) -> lv_obj_t * {
         lv_obj_t *row = lv_obj_create(parent);
-        lv_obj_set_size(row, 250, 32);
+        lv_obj_set_size(row, 300, 44);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
                               LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -323,39 +323,39 @@ bool CalculatorApp::run(void)
         return row;
     };
 
-    // 行1: AC  +/-  %  /  (4×58+3×6=250 ✓)
+    // 行1: AC  +/-  %  /  (4×70+3×6=298 ≈300 ✓)
     lv_obj_t *row1 = make_row(pad);
-    make_key(row1, "AC",  "AC",  c_func, 58);
-    make_key(row1, "+/-", "+/-", c_func, 58);
-    make_key(row1, "%",   "%",   c_func, 58);
-    make_key(row1, "/",   "/",   c_op,   58);
+    make_key(row1, "AC",  "AC",  c_func, 70);
+    make_key(row1, "+/-", "+/-", c_func, 70);
+    make_key(row1, "%",   "%",   c_func, 70);
+    make_key(row1, "/",   "/",   c_op,   70);
 
     // 行2: 7  8  9  *
     lv_obj_t *row2 = make_row(pad);
-    make_key(row2, "7", "7", c_num, 58);
-    make_key(row2, "8", "8", c_num, 58);
-    make_key(row2, "9", "9", c_num, 58);
-    make_key(row2, "*", "*", c_op,  58);
+    make_key(row2, "7", "7", c_num, 70);
+    make_key(row2, "8", "8", c_num, 70);
+    make_key(row2, "9", "9", c_num, 70);
+    make_key(row2, "*", "*", c_op,  70);
 
     // 行3: 4  5  6  -
     lv_obj_t *row3 = make_row(pad);
-    make_key(row3, "4", "4", c_num, 58);
-    make_key(row3, "5", "5", c_num, 58);
-    make_key(row3, "6", "6", c_num, 58);
-    make_key(row3, "-",  "-",  c_op, 58);
+    make_key(row3, "4", "4", c_num, 70);
+    make_key(row3, "5", "5", c_num, 70);
+    make_key(row3, "6", "6", c_num, 70);
+    make_key(row3, "-",  "-",  c_op, 70);
 
     // 行4: 1  2  3  +
     lv_obj_t *row4 = make_row(pad);
-    make_key(row4, "1", "1", c_num, 58);
-    make_key(row4, "2", "2", c_num, 58);
-    make_key(row4, "3", "3", c_num, 58);
-    make_key(row4, "+",  "+",  c_op, 58);
+    make_key(row4, "1", "1", c_num, 70);
+    make_key(row4, "2", "2", c_num, 70);
+    make_key(row4, "3", "3", c_num, 70);
+    make_key(row4, "+",  "+",  c_op, 70);
 
-    // 行5: 0(宽)  .  =  (122+6+58+6+58=250 ✓)
+    // 行5: 0(宽)  .  =  (146+6+70+6+70=298 ✓)
     lv_obj_t *row5 = make_row(pad);
-    make_key(row5, "0", "0", c_num, 122);
-    make_key(row5, ".", ".", c_num,  58);
-    make_key(row5, "=", "=", c_op,   58);
+    make_key(row5, "0", "0", c_num, 146);
+    make_key(row5, ".", ".", c_num,  70);
+    make_key(row5, "=", "=", c_op,   70);
 
     return true;
 }
