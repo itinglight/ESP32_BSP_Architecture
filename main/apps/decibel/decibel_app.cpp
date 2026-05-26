@@ -1,5 +1,6 @@
 #include "decibel_app.hpp"
 #include "app_icons.hpp"
+#include "audio_resource.hpp"
 
 #include <math.h>
 #include <stdio.h>
@@ -27,8 +28,10 @@
 #define DB_SAMPLE_RATE         16000
 #define DB_RX_BITS             I2S_DATA_BIT_WIDTH_32BIT
 #define DB_RX_MODE             I2S_SLOT_MODE_STEREO
-#define DB_CHUNK_SAMPLES       256
+#define DB_CHUNK_SAMPLES       512
 #define DB_TASK_STACK          (6 * 1024)
+#define DB_TASK_PRIORITY       2
+#define DB_YIELD_TICKS         1
 #define DB_WAVE_POINTS         56
 #define DB_UI_PERIOD_MS        180
 #define DB_REF_AMBIENT_DB      40.0
@@ -55,6 +58,8 @@ static volatile uint32_t s_sample_reads = 0;
 static volatile int s_calibrating = 0;
 static char s_state[48] = "Ready";
 static int16_t s_wave_history[DB_WAVE_POINTS] = {};
+static double s_wave_floor = 120.0;
+static double s_wave_peak_ref = 600.0;
 
 static lv_obj_t *s_db_lbl = nullptr;
 static lv_obj_t *s_unit_lbl = nullptr;
@@ -88,14 +93,27 @@ static void set_state(const char *state)
     ESP_LOGI(TAG, "%s", s_state);
 }
 
+static void log_audio_state(const char *stage)
+{
+    ESP_LOGI(TAG, "%s audio: TX owner=%s RX owner=%s internal=%u dma=%u",
+             stage ? stage : "Decibel",
+             audio_resource_tx_owner() ? audio_resource_tx_owner() : "-",
+             audio_resource_rx_owner() ? audio_resource_rx_owner() : "-",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+}
+
 static bool audio_init_rx(void)
 {
     if (s_rx) return true;
 
     i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    cfg.dma_desc_num = 2;
+    cfg.dma_frame_num = 64;
     esp_err_t err = i2s_new_channel(&cfg, nullptr, &s_rx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_new_channel failed: %s", esp_err_to_name(err));
+        log_audio_state("i2s_new_channel failed");
         s_rx = nullptr;
         return false;
     }
@@ -115,6 +133,7 @@ static bool audio_init_rx(void)
     err = i2s_channel_init_std_mode(s_rx, &rx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s init failed: %s", esp_err_to_name(err));
+        log_audio_state("i2s init failed");
         i2s_del_channel(s_rx);
         s_rx = nullptr;
         return false;
@@ -123,12 +142,16 @@ static bool audio_init_rx(void)
     err = i2s_channel_enable(s_rx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s enable failed: %s", esp_err_to_name(err));
+        log_audio_state("i2s enable failed");
         i2s_del_channel(s_rx);
         s_rx = nullptr;
         return false;
     }
 
-    ESP_LOGI(TAG, "I2S RX ready");
+    ESP_LOGI(TAG, "I2S RX ready: rate=%d bits=%d slot=%s bclk=%d ws=%d din=%d dma=2x64",
+             DB_SAMPLE_RATE, (int)DB_RX_BITS,
+             DB_RX_MODE == I2S_SLOT_MODE_STEREO ? "stereo" : "mono",
+             (int)DB_I2S_RX_SCK_PIN, (int)DB_I2S_RX_WS_PIN, (int)DB_I2S_RX_SD_PIN);
     return true;
 }
 
@@ -138,6 +161,7 @@ static void audio_deinit_rx(void)
     i2s_channel_disable(s_rx);
     i2s_del_channel(s_rx);
     s_rx = nullptr;
+    audio_resource_release(TAG, AUDIO_RESOURCE_RX);
 }
 
 void DecibelMeterApp::meter_task(void *arg)
@@ -155,8 +179,31 @@ void DecibelMeterApp::meter_task(void *arg)
         return;
     }
 
+    set_state("Waiting mic");
+    log_audio_state("before acquire");
+    bool acquired = false;
+    for (int wait_ms = 0; wait_ms < 2000 && !s_closing; wait_ms += 100) {
+        if (audio_resource_acquire(TAG, AUDIO_RESOURCE_RX, 100)) {
+            acquired = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!acquired) {
+        char busy[48];
+        snprintf(busy, sizeof(busy), "Mic busy: %s",
+                 audio_resource_rx_owner() ? audio_resource_rx_owner() : "unknown");
+        set_state(busy);
+        log_audio_state("acquire failed");
+        free(samples);
+        s_running = false;
+        s_meter_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
     if (!audio_init_rx()) {
-        set_state("Mic busy");
+        set_state("Mic init fail");
+        audio_resource_release(TAG, AUDIO_RESOURCE_RX);
         free(samples);
         s_running = false;
         s_meter_task = nullptr;
@@ -165,6 +212,8 @@ void DecibelMeterApp::meter_task(void *arg)
     }
 
     s_running = true;
+    s_db_x10 = (int)(DB_REF_AMBIENT_DB * 10.0);
+    s_peak_db_x10 = s_db_x10;
     set_state("Listening");
 
     double cal_sum = 0.0;
@@ -176,14 +225,18 @@ void DecibelMeterApp::meter_task(void *arg)
     while (!s_closing) {
         size_t br = 0;
         esp_err_t err = i2s_channel_read(s_rx, samples, DB_CHUNK_SAMPLES * sizeof(int32_t),
-                                         &br, pdMS_TO_TICKS(80));
+                                         &br, pdMS_TO_TICKS(40));
         if (err != ESP_OK) {
             if (err != ESP_ERR_TIMEOUT) {
                 ESP_LOGW(TAG, "I2S read failed: %s", esp_err_to_name(err));
             }
+            vTaskDelay(DB_YIELD_TICKS);
             continue;
         }
-        if (!br) continue;
+        if (!br) {
+            vTaskDelay(DB_YIELD_TICKS);
+            continue;
+        }
 
         size_t n = br / sizeof(int32_t);
         double sum = 0.0;
@@ -233,12 +286,26 @@ void DecibelMeterApp::meter_task(void *arg)
         smooth_db += (display_db - smooth_db) * alpha;
 
         int db_x10 = (int)(smooth_db * 10.0 + 0.5);
-        double visual_norm = (smooth_db - DB_VISUAL_MIN_DB) / (DB_VISUAL_MAX_DB - DB_VISUAL_MIN_DB);
+        // Waveform follows short-term mic energy directly, not the smoothed dB value.
+        // This keeps the number calm while the waveform reacts immediately to speech.
+        if (rms < s_wave_floor) {
+            s_wave_floor = s_wave_floor * 0.995 + rms * 0.005;
+        } else {
+            s_wave_floor = s_wave_floor * 0.999 + rms * 0.001;
+        }
+        double energy = rms - s_wave_floor;
+        if (energy < 0.0) energy = 0.0;
+        if (energy > s_wave_peak_ref) {
+            s_wave_peak_ref = s_wave_peak_ref * 0.70 + energy * 0.30;
+        } else {
+            s_wave_peak_ref = s_wave_peak_ref * 0.985 + energy * 0.015;
+        }
+        if (s_wave_peak_ref < 80.0) s_wave_peak_ref = 80.0;
+        double visual_norm = energy / s_wave_peak_ref;
         if (visual_norm < 0.0) visual_norm = 0.0;
         if (visual_norm > 1.0) visual_norm = 1.0;
-        // Slight curve makes normal speech visibly more alive without changing the dB number.
-        visual_norm = sqrt(visual_norm);
-        int pct = (int)(visual_norm * 100.0 + 0.5);
+        visual_norm = pow(visual_norm, 0.55);
+        int pct = 4 + (int)(visual_norm * 96.0 + 0.5);
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;
 
@@ -250,8 +317,18 @@ void DecibelMeterApp::meter_task(void *arg)
         }
         s_level_pct = pct;
         s_raw_peak = raw_peak;
-        s_sample_reads = s_sample_reads + 1;
+        uint32_t reads = s_sample_reads + 1;
+        s_sample_reads = reads;
         push_wave_point(pct);
+
+        if ((reads % 25) == 0) {
+            ESP_LOGI(TAG, "Meter sample: db=%.1f dbfs=%.1f rms=%.1f floor=%.1f wave_ref=%.1f raw_peak=%u pct=%d reads=%u",
+                     smooth_db, dbfs, rms, s_wave_floor, s_wave_peak_ref,
+                     (unsigned)raw_peak, pct, (unsigned)reads);
+        }
+
+        // FreeRTOS tick is 10ms in this project; use ticks directly to guarantee a real sleep.
+        vTaskDelay(DB_YIELD_TICKS);
     }
 
     audio_deinit_rx();
@@ -265,19 +342,22 @@ void DecibelMeterApp::meter_task(void *arg)
 bool DecibelMeterApp::start_meter(void)
 {
     if (s_meter_task) return true;
+    log_audio_state("start_meter");
     s_closing = false;
-    s_db_x10 = 0;
-    s_peak_db_x10 = 0;
+    s_db_x10 = (int)(DB_REF_AMBIENT_DB * 10.0);
+    s_peak_db_x10 = s_db_x10;
     s_level_pct = 0;
     s_raw_peak = 0;
     s_sample_reads = 0;
     s_calibrating = 0;
+    s_wave_floor = 120.0;
+    s_wave_peak_ref = 600.0;
     s_wave_write = 0;
     memset(s_wave_history, 0, sizeof(s_wave_history));
     set_state("Starting");
 
     BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-        meter_task, "db_meter", DB_TASK_STACK, nullptr, 5, &s_meter_task, 0,
+        meter_task, "db_meter", DB_TASK_STACK, nullptr, DB_TASK_PRIORITY, &s_meter_task, 0,
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (ok != pdPASS) {
         set_state("Task failed");

@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cat /tmp/led_icon.txt >> /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/main/apps/app_icons.c && echo \"Appended OK\")",
+      "Read(//private/tmp/**)"
+    ]
+  }
+}

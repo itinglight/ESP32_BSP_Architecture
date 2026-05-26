@@ -135,12 +135,23 @@ void LCD_Init(esp_lcd_panel_handle_t *panel_handle)
     ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO));
 
     /* ---- Step 3: Panel IO ---- */
-    ESP_LOGI(TAG, "Install panel IO");
+    ESP_LOGI(TAG, "Install panel IO, QSPI pclk=%u MHz",
+             (unsigned)(EXAMPLE_LCD_PIXEL_CLOCK_HZ / 1000000));
     esp_lcd_panel_io_handle_t io_handle = NULL;
-    const esp_lcd_panel_io_spi_config_t io_config = CO5300_PANEL_IO_QSPI_CONFIG(
-        EXAMPLE_PIN_NUM_LCD_CS,
-        example_on_color_trans_done,
-        NULL);
+    const esp_lcd_panel_io_spi_config_t io_config = {
+        .cs_gpio_num = EXAMPLE_PIN_NUM_LCD_CS,
+        .dc_gpio_num = -1,
+        .spi_mode = 0,
+        .pclk_hz = EXAMPLE_LCD_PIXEL_CLOCK_HZ,
+        .trans_queue_depth = 10,
+        .on_color_trans_done = example_on_color_trans_done,
+        .user_ctx = NULL,
+        .lcd_cmd_bits = EXAMPLE_LCD_CMD_BITS * 4,
+        .lcd_param_bits = EXAMPLE_LCD_PARAM_BITS,
+        .flags = {
+            .quad_mode = true,
+        },
+    };
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(
         (esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config, &io_handle));
 

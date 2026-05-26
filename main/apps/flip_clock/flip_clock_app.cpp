@@ -1,6 +1,7 @@
 #include "flip_clock_app.hpp"
 #include "app_icons.hpp"
 #include "system_api.hpp"
+#include "audio_resource.hpp"
 
 #include <stdio.h>
 #include <string.h>
@@ -187,11 +188,18 @@ static bool touch9_pressed(void)
 static bool tick_audio_init(void)
 {
     if (s_tick_tx) return true;
+    if (!audio_resource_acquire(TAG, AUDIO_RESOURCE_TX, 0)) {
+        ESP_LOGW(TAG, "Tick I2S TX busy: owner=%s", audio_resource_tx_owner() ? audio_resource_tx_owner() : "-");
+        return false;
+    }
     i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    cfg.dma_desc_num = 2;
+    cfg.dma_frame_num = 64;
     esp_err_t err = i2s_new_channel(&cfg, &s_tick_tx, nullptr);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Tick I2S TX unavailable: %s", esp_err_to_name(err));
         s_tick_tx = nullptr;
+        audio_resource_release(TAG, AUDIO_RESOURCE_TX);
         return false;
     }
 
@@ -212,6 +220,7 @@ static bool tick_audio_init(void)
         ESP_LOGW(TAG, "Tick I2S TX init failed: %s", esp_err_to_name(err));
         i2s_del_channel(s_tick_tx);
         s_tick_tx = nullptr;
+        audio_resource_release(TAG, AUDIO_RESOURCE_TX);
         return false;
     }
     ESP_LOGI(TAG, "Tick I2S TX ready");
@@ -253,6 +262,11 @@ static void play_tick_sound(void)
     size_t bw = 0;
     i2s_channel_write(s_tick_tx, pcm, sizeof(pcm), &bw, pdMS_TO_TICKS(40));
     tick_audio_stop();
+    if (s_tick_tx) {
+        i2s_del_channel(s_tick_tx);
+        s_tick_tx = nullptr;
+        audio_resource_release(TAG, AUDIO_RESOURCE_TX);
+    }
 }
 
 static void tick_sound_task(void *arg)
@@ -267,6 +281,7 @@ static void tick_sound_task(void *arg)
     if (s_tick_tx) {
         i2s_del_channel(s_tick_tx);
         s_tick_tx = nullptr;
+        audio_resource_release(TAG, AUDIO_RESOURCE_TX);
     }
     s_tick_task = nullptr;
     vTaskDelete(nullptr);

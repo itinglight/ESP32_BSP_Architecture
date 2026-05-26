@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define LED_PIN GPIO_NUM_2
+#define LED_PIN GPIO_NUM_NC
 
 void led_init(void);
 

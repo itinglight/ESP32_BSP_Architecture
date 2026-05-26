@@ -24,11 +24,11 @@ extern "C" {
 
 #define LCD_HOST  SPI2_HOST
 
-#define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (20 * 1000 * 1000)  // QSPI 40 MHz
+#define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (80 * 1000 * 1000)  // QSPI 80 MHz
 
 // CO5300 QSPI 引脚
-#define EXAMPLE_PIN_NUM_SCLK           18   // SCL
-#define EXAMPLE_PIN_NUM_LCD_DATA0      1    // D0
+#define EXAMPLE_PIN_NUM_SCLK           1    // SCL
+#define EXAMPLE_PIN_NUM_LCD_DATA0      40   // D0
 #define EXAMPLE_PIN_NUM_LCD_DATA1      13   // D1
 #define EXAMPLE_PIN_NUM_LCD_DATA2      11   // D2
 #define EXAMPLE_PIN_NUM_LCD_DATA3      12   // D3
@@ -38,6 +38,7 @@ extern "C" {
 
 // 背光（LEDA=GPIO42 高电平常亮，LEDK=GPIO20 LEDC 调光）
 #define EXAMPLE_PIN_NUM_BK_LEDA        42
+
 #define EXAMPLE_PIN_NUM_BK_LIGHT       20
 
 #define EXAMPLE_LCD_BIT_PER_PIXEL      16   // RGB565
@@ -49,8 +50,8 @@ extern "C" {
 #define EXAMPLE_LCD_CMD_BITS           8
 #define EXAMPLE_LCD_PARAM_BITS         8
 
-#define EXAMPLE_LVGL_DRAW_BUF_LINES    20          /* 20行内部DMA RAM双缓冲 (~18KB×2)，给音频/I2S 留更多内部 RAM */
-#define EXAMPLE_LVGL_TICK_PERIOD_MS    2
+#define EXAMPLE_LVGL_DRAW_BUF_LINES    20           /* Keep internal DMA RAM available for I2S/audio apps. */
+#define EXAMPLE_LVGL_TICK_PERIOD_MS    10
 #define EXAMPLE_LVGL_TASK_MAX_DELAY_MS 500
 #define EXAMPLE_LVGL_TASK_MIN_DELAY_MS (1000 / CONFIG_FREERTOS_HZ)
 #define EXAMPLE_LVGL_TASK_STACK_SIZE   (48 * 1024)

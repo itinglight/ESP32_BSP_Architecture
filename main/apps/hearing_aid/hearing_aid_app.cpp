@@ -1,6 +1,7 @@
 #include "hearing_aid_app.hpp"
 #include "system_api.hpp"
 #include "app_icons.hpp"
+#include "audio_resource.hpp"
 
 #include <stdio.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "freertos/idf_additions.h"
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 
@@ -83,6 +85,8 @@ static void audio_init_tx(void)
 {
     if (s_tx) return;
     i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    cfg.dma_desc_num = 2;
+    cfg.dma_frame_num = 64;
     i2s_new_channel(&cfg, &s_tx, nullptr);
     i2s_std_config_t tx = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(HA_SAMPLE_RATE),
@@ -106,6 +110,8 @@ static void audio_init_rx(void)
 {
     if (s_rx) return;
     i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    cfg.dma_desc_num = 2;
+    cfg.dma_frame_num = 64;
     i2s_new_channel(&cfg, nullptr, &s_rx);
     i2s_std_config_t rx = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(HA_SAMPLE_RATE),
@@ -136,6 +142,7 @@ static void audio_deinit(void)
         i2s_del_channel(s_rx);
         s_rx = nullptr;
     }
+    audio_resource_release(TAG, AUDIO_RESOURCE_TX_RX);
 }
 
 void HearingAidApp::audio_task(void *arg)
@@ -143,8 +150,12 @@ void HearingAidApp::audio_task(void *arg)
     (void)arg;
     s_audio_task = xTaskGetCurrentTaskHandle();
 
-    int32_t *in = (int32_t *)malloc(HA_CHUNK_SAMPLES * sizeof(int32_t));
-    int16_t *out = (int16_t *)malloc(HA_CHUNK_SAMPLES * sizeof(int16_t));
+    int32_t *in = (int32_t *)heap_caps_malloc(HA_CHUNK_SAMPLES * sizeof(int32_t),
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!in) in = (int32_t *)malloc(HA_CHUNK_SAMPLES * sizeof(int32_t));
+    int16_t *out = (int16_t *)heap_caps_malloc(HA_CHUNK_SAMPLES * sizeof(int16_t),
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) out = (int16_t *)malloc(HA_CHUNK_SAMPLES * sizeof(int16_t));
     if (!in || !out) {
         free(in);
         free(out);
@@ -155,6 +166,15 @@ void HearingAidApp::audio_task(void *arg)
         return;
     }
 
+    if (!audio_resource_acquire(TAG, AUDIO_RESOURCE_TX_RX, 200)) {
+        free(in);
+        free(out);
+        set_state("State: Audio busy");
+        s_running = false;
+        s_audio_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
     audio_init_tx();
     audio_init_rx();
     audio_tx_start();

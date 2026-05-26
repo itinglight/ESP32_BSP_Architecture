@@ -8,9 +8,9 @@
  * D3   = GPIO12
  * D2   = GPIO11
  * D1   = GPIO13
- * D0   = GPIO1
+ * D0   = GPIO40
  * CS   = GPIO14
- * SCL  = GPIO18
+ * SCL  = GPIO1
  * TE   = GPIO10
  *
  * TOUCH (CST9217 I2C):
@@ -28,7 +28,7 @@
  *
  * Buttons:
  *   GPIO0  : press-and-hold to record, release to stop
- *   GPIO40 : play recording (or pause/resume online stream)
+ *   GPIO18 : play recording (or pause/resume online stream)
  *   GPIO9  : capacitive touch → stream online MP3
  */
 
@@ -85,8 +85,8 @@ static const char *TAG = "lcd_touch_audio";
 #define EXAMPLE_PIN_NUM_TOUCH_RST       17
 #define EXAMPLE_PIN_NUM_TOUCH_INT       8
 
-#define EXAMPLE_PIN_NUM_LCD_PCLK        18
-#define EXAMPLE_PIN_NUM_LCD_DATA0       1
+#define EXAMPLE_PIN_NUM_LCD_PCLK        1
+#define EXAMPLE_PIN_NUM_LCD_DATA0       40
 #define EXAMPLE_PIN_NUM_LCD_DATA1       13
 #define EXAMPLE_PIN_NUM_LCD_DATA2       11
 #define EXAMPLE_PIN_NUM_LCD_DATA3       12
@@ -121,7 +121,7 @@ static const char *TAG = "lcd_touch_audio";
 /* -------------------------  Button Pins  ------------------------- */
 
 #define BTN_WAKE_PIN                    0   /* hold to record */
-#define BTN_VOL_UP_PIN                  40  /* play recording */
+#define BTN_VOL_UP_PIN                  18  /* play recording */
 
 /* -------------------------  LCD Parameters  ------------------------- */
 
@@ -1057,7 +1057,7 @@ static void button_task(void *arg)
         if (vol && !last_vol) {
             if (is_playing) {
                 g_stream_paused = !g_stream_paused;
-                ESP_LOGI(TAG, "GPIO40 -> stream %s", g_stream_paused ? "PAUSED" : "RESUMED");
+                ESP_LOGI(TAG, "GPIO18 -> stream %s", g_stream_paused ? "PAUSED" : "RESUMED");
             } else {
                 xTaskCreate(play_recording_task, "play_task", 8192, NULL, 5, NULL);
             }
@@ -1095,7 +1095,7 @@ static void init_buttons(void)
     init_touch_button();
 
     xTaskCreate(button_task, "btn_task", 4096, NULL, 4, NULL);
-    ESP_LOGI(TAG, "Buttons: GPIO0=record  GPIO40=play  GPIO9=touch-stream");
+    ESP_LOGI(TAG, "Buttons: GPIO0=record  GPIO18=play  GPIO9=touch-stream");
 }
 
 /* -------------------------  app_main  ------------------------------------- */
@@ -1176,7 +1176,7 @@ void app_main(void)
     wifi_init_sta();
     start_http_server();
 
-    /* ---- Buttons (GPIO0, GPIO40, GPIO9 touch) ---- */
+    /* ---- Buttons (GPIO0, GPIO18, GPIO9 touch) ---- */
     init_buttons();
 
     ESP_LOGI(TAG, "All init done – system running");

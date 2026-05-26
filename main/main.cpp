@@ -38,6 +38,7 @@
 #include "decibel_app.hpp"
 #include "flip_clock_app.hpp"
 #include "analog_clock_app.hpp"
+#include "led_color_app.hpp"
 #include "app_icons.hpp"
 #include "system_api.hpp"
 
@@ -130,9 +131,80 @@ static volatile uint32_t g_flush_count = 0;
 static volatile uint32_t g_flush_pixels = 0;
 extern "C" void lv_draw_sw_rgb565_swap(void*,uint32_t);
 static lv_display_t *lvgl_display = NULL;
+static void *g_lvgl_buf1 = NULL;
+static void *g_lvgl_buf2 = NULL;
+static size_t g_lvgl_buf_size = 0;
+static size_t g_lvgl_buf_lines = 0;
+static void *g_benchmark_buf1 = NULL;
+static void *g_benchmark_buf2 = NULL;
+static size_t g_benchmark_buf_size = 0;
+static size_t g_benchmark_buf_lines = 0;
 static ESP_Brookesia_Phone *phone = NULL;
 static bool eez_ui_active = false;
 static lv_indev_t *lvgl_touch_indev = NULL;
+
+#define BENCHMARK_LVGL_DRAW_BUF_LINES 16
+
+static bool benchmark_enable_display_double_buffer(void)
+{
+    if (!lvgl_display || !g_lvgl_buf1 || !g_lvgl_buf2 || g_lvgl_buf_size == 0) {
+        return false;
+    }
+    if (g_benchmark_buf1 && g_benchmark_buf2) {
+        lv_display_set_buffers(lvgl_display, g_benchmark_buf1, g_benchmark_buf2,
+                               g_benchmark_buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        return true;
+    }
+
+    size_t lines = BENCHMARK_LVGL_DRAW_BUF_LINES;
+    if (lines <= g_lvgl_buf_lines) {
+        return true;
+    }
+
+    while (lines > g_lvgl_buf_lines) {
+        size_t size = EXAMPLE_LCD_H_RES * lines * sizeof(lv_color_t);
+        void *buf1 = heap_caps_malloc(size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        void *buf2 = heap_caps_malloc(size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (buf1 && buf2) {
+            g_benchmark_buf1 = buf1;
+            g_benchmark_buf2 = buf2;
+            g_benchmark_buf_size = size;
+            g_benchmark_buf_lines = lines;
+            lv_display_set_buffers(lvgl_display, g_benchmark_buf1, g_benchmark_buf2,
+                                   g_benchmark_buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+            printf("[Benchmark] Display double buffer: %u lines x2 = %u KB\n",
+                   (unsigned)lines, (unsigned)(size * 2 / 1024));
+            return true;
+        }
+        free(buf1);
+        free(buf2);
+        lines -= 2;
+    }
+
+    printf("[Benchmark] Double buffer fallback: keep %u lines x2, internal=%u KB\n",
+           (unsigned)g_lvgl_buf_lines,
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) / 1024));
+    return false;
+}
+
+static void benchmark_restore_display_buffers(void)
+{
+    if (!lvgl_display || !g_lvgl_buf1 || !g_lvgl_buf2 || g_lvgl_buf_size == 0) {
+        return;
+    }
+    lv_display_set_buffers(lvgl_display, g_lvgl_buf1, g_lvgl_buf2,
+                           g_lvgl_buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    if (g_benchmark_buf1 || g_benchmark_buf2) {
+        free(g_benchmark_buf1);
+        free(g_benchmark_buf2);
+        g_benchmark_buf1 = NULL;
+        g_benchmark_buf2 = NULL;
+        g_benchmark_buf_size = 0;
+        g_benchmark_buf_lines = 0;
+    }
+    printf("[Benchmark] Display buffers restored: %u lines x2\n",
+           (unsigned)g_lvgl_buf_lines);
+}
 
 // 当前时钟状态
 static int current_hour = 10;
@@ -346,6 +418,7 @@ protected:
     uint32_t frames = 0;
     uint32_t last_ms = 0;
     int phase = 0;
+    bool bench_buffers_on = false;
 
     static void tick_cb(lv_timer_t *t) {
         BenchmarkApp *self = (BenchmarkApp *)lv_timer_get_user_data(t);
@@ -367,9 +440,10 @@ protected:
             self->frames = 0;
             self->last_ms = now;
             if (self->fps_label) {
-                lv_label_set_text_fmt(self->fps_label, "Safe Bench\nFPS %lu\nHeap %lu KB\nInternal %lu KB",
+                lv_label_set_text_fmt(self->fps_label,
+                                      "Safe Bench\nDBuf %u lines\nFPS %lu\nInternal %lu KB",
+                                      (unsigned)(self->bench_buffers_on ? g_benchmark_buf_lines : g_lvgl_buf_lines),
                                       (unsigned long)fps,
-                                      (unsigned long)(esp_get_free_heap_size() / 1024),
                                       (unsigned long)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
             }
         }
@@ -387,11 +461,16 @@ protected:
         card = nullptr;
         fps_label = nullptr;
         bar = nullptr;
+        if (bench_buffers_on) {
+            benchmark_restore_display_buffers();
+            bench_buffers_on = false;
+        }
     }
 
     bool run(void) override {
-        printf("[Benchmark] Starting safe benchmark...\n");
+        printf("[Benchmark] Starting safe benchmark with double buffer...\n");
         cleanup();
+        bench_buffers_on = benchmark_enable_display_double_buffer();
         root = lv_obj_create(lv_scr_act());
         lv_obj_set_size(root, 466, 466);
         lv_obj_center(root);
@@ -424,7 +503,8 @@ protected:
         lv_obj_set_style_text_font(fps_label, &lv_font_montserrat_18, 0);
         lv_obj_set_style_text_align(fps_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(fps_label, LV_ALIGN_CENTER, 0, -126);
-        lv_label_set_text(fps_label, "Safe Bench\nFPS --\nHeap -- KB\nInternal -- KB");
+        lv_label_set_text_fmt(fps_label, "Safe Bench\nDBuf %u lines\nFPS --\nInternal -- KB",
+                              (unsigned)(bench_buffers_on ? g_benchmark_buf_lines : g_lvgl_buf_lines));
 
         bar = lv_bar_create(root);
         lv_obj_set_size(bar, 240, 12);
@@ -477,6 +557,7 @@ static void lvgl_rounder_cb(lv_event_t *e)
 
 /* 单次 flush 覆盖面积超过屏幕的 5% 才算"有效帧"（过滤 FPS 标签等微小更新） */
 #define FRAME_AREA_THRESHOLD  (EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES / 20)
+#define TE_WAIT_AREA_THRESHOLD (EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES / 8)
 
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -492,7 +573,8 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
     g_flush_pixels = g_flush_pixels + pixels;
     g_flush_count = g_flush_count + 1;
 
-    if (lv_display_flush_is_last(disp)) {
+    bool is_last_flush = lv_display_flush_is_last(disp);
+    if (is_last_flush) {
         /* 只有本周期累计像素 > 阈值才算一次"视觉帧" */
         if (s_frame_pixels >= FRAME_AREA_THRESHOLD) {
             uint32_t temp = g_frame_count;
@@ -503,6 +585,9 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
     }
 
     lv_draw_sw_rgb565_swap(px_map, w * h);
+    if (is_last_flush && pixels >= TE_WAIT_AREA_THRESHOLD) {
+        LCD_WaitTE();
+    }
     esp_err_t err = esp_lcd_panel_draw_bitmap(panel_handle, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px_map);
     if (err != ESP_OK) {
         lv_display_flush_ready(disp);
@@ -552,9 +637,13 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
 static void lvgl_tick_task(void *arg)
 {
+    const TickType_t delay_ticks = pdMS_TO_TICKS(EXAMPLE_LVGL_TICK_PERIOD_MS) > 0
+                                     ? pdMS_TO_TICKS(EXAMPLE_LVGL_TICK_PERIOD_MS)
+                                     : 1;
+    const uint32_t tick_inc_ms = delay_ticks * portTICK_PERIOD_MS;
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(EXAMPLE_LVGL_TICK_PERIOD_MS));
-        lv_tick_inc(EXAMPLE_LVGL_TICK_PERIOD_MS);
+        vTaskDelay(delay_ticks);
+        lv_tick_inc(tick_inc_ms);
     }
 }
 
@@ -736,6 +825,15 @@ static void lvgl_task(void *arg)
         printf("Settings APP installed successfully\n");
     }
 
+    // LED Color APP
+    LedColorApp *led_color_app = new LedColorApp();
+    if (!phone->installApp(led_color_app)) {
+        printf("Failed to install LED Color APP\n");
+        delete led_color_app;
+    } else {
+        printf("LED Color APP installed successfully\n");
+    }
+
     // 4. 计算器 APP
     CalculatorApp *calc_app = new CalculatorApp();
     if (!phone->installApp(calc_app)) {
@@ -860,7 +958,6 @@ static void lvgl_task(void *arg)
 extern "C" void app_main(void)
 {
     printf("Hello world!\n");
-    led_init();
 
     // 初始化 WiFi 并启动 SNTP 时间同步（北京时间 CST+8）
     wifi_sntp_init();
@@ -912,6 +1009,10 @@ extern "C" void app_main(void)
         while (1) vTaskDelay(1000);
     }
     lv_display_set_buffers(lvgl_display, buf1, buf2, buffer_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    g_lvgl_buf1 = buf1;
+    g_lvgl_buf2 = buf2;
+    g_lvgl_buf_size = buffer_size;
+    g_lvgl_buf_lines = buf_lines;
     printf("LVGL buffers: internal DMA RAM, %u lines × 2 = %u KB\n",
            (unsigned)buf_lines, (unsigned)(buffer_size * 2 / 1024));
 
@@ -936,8 +1037,8 @@ extern "C" void app_main(void)
     printf("Free internal heap: %lu KB\n",
            (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
 
-    // LVGL tick 任务：小栈，内部 RAM
-    BaseType_t tick_ret = xTaskCreate(lvgl_tick_task, "LVGL_tick", 2048, NULL, 2, NULL);
+    // LVGL tick task stays low priority so CPU0 idle/WiFi can still run.
+    BaseType_t tick_ret = xTaskCreate(lvgl_tick_task, "LVGL_tick", 1536, NULL, 1, NULL);
     printf("LVGL tick task: %s\n", tick_ret == pdPASS ? "OK" : "FAIL");
 
     /* LVGL 主任务栈放 PSRAM，释放内部 RAM 给 SPI DMA 缓冲区

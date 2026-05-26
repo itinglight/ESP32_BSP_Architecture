@@ -10,6 +10,7 @@
 #include "audio_app.hpp"
 #include "system_api.hpp"
 #include "app_icons.hpp"
+#include "audio_resource.hpp"
 
 #include <stdio.h>
 #include <string.h>
@@ -44,7 +45,7 @@
 #define I2S_RX_SD_PIN       ((gpio_num_t)6)
 #define I2S_RX_WS_PIN       ((gpio_num_t)4)
 #define BTN_WAKE_PIN        ((gpio_num_t)0)
-#define BTN_VOL_UP_PIN      ((gpio_num_t)40)
+#define BTN_PLAY_PIN        ((gpio_num_t)18)
 #define TOUCH_BUTTON_CH     TOUCH_PAD_NUM9
 #define TOUCH_SENSITIVITY   0.1f
 
@@ -53,6 +54,10 @@
 #define SAMPLE_BITS         ((i2s_data_bit_width_t)16)
 #define RX_SAMPLE_BITS      I2S_DATA_BIT_WIDTH_32BIT
 #define RX_SLOT_MODE        I2S_SLOT_MODE_STEREO
+#define TX_DMA_DESC_NUM     4
+#define TX_DMA_FRAME_NUM    128
+#define RX_DMA_DESC_NUM     2
+#define RX_DMA_FRAME_NUM    64
 #define RECORD_SECONDS      3
 #define RECORD_BUF_SIZE     (SAMPLE_RATE * RECORD_SECONDS)
 
@@ -61,10 +66,11 @@
 #define URL_RING_SIZE       (16 * 1024)
 #define URL_STREAM_SIZE     (8 * 1024)
 #define STREAM_TASK_STACK   (24 * 1024)
-#define HTTP_TASK_STACK     (4 * 1024)
+#define HTTP_TASK_STACK     (5 * 1024)
 #define RECORD_TASK_STACK   (6 * 1024)
 #define PLAY_TASK_STACK     (6 * 1024)
 #define BTN_TASK_STACK      (6 * 1024)
+#define TONE_TASK_STACK     (4 * 1024)
 #define SILENCE_SAMPLES     2048
 #define ENABLE_RECORDER_BRIGHTNESS_SWIPE 0
 
@@ -95,6 +101,7 @@ static TaskHandle_t       s_init_task  = nullptr;
 static TaskHandle_t       s_btn_task   = nullptr;
 static TaskHandle_t       s_record_task = nullptr;
 static TaskHandle_t       s_play_task = nullptr;
+static TaskHandle_t       s_tone_task = nullptr;
 static TaskHandle_t       s_stream_task = nullptr;
 static TaskHandle_t       s_http_task = nullptr;
 static httpd_handle_t     s_http_srv   = nullptr;
@@ -112,6 +119,7 @@ static int64_t   s_touch9_last_us = 0;
 static int64_t   s_touch9_debug_last_us = 0;
 static uint32_t  s_last_http_bytes = 0;
 static uint32_t  s_last_mp3_frames = 0;
+static int32_t   s_stream_volume_x100 = 0;
 static int16_t   s_silence_buf[SILENCE_SAMPLES] = {};
 
 static void release_record_buffer_if_idle(void)
@@ -146,11 +154,39 @@ static void set_stream_msg(const char *msg)
 
 static void log_heap_state(const char *stage)
 {
-    ESP_LOGI(TAG, "%s heap: free=%u largest=%u internal=%u",
+    ESP_LOGI(TAG, "%s heap: free=%u largest=%u internal=%u dma=%u",
              stage ? stage : "heap",
              (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+}
+
+static void log_pcm_stats(const char *stage, const int16_t *samples, size_t count)
+{
+    if (!samples || count == 0) {
+        ESP_LOGW(TAG, "%s PCM stats: empty", stage ? stage : "PCM");
+        return;
+    }
+    int16_t min_v = 32767;
+    int16_t max_v = -32768;
+    int32_t peak = 0;
+    int64_t abs_sum = 0;
+    size_t zero_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        int16_t v = samples[i];
+        int32_t av = (v < 0) ? -(int32_t)v : (int32_t)v;
+        if (v < min_v) min_v = v;
+        if (v > max_v) max_v = v;
+        if (av > peak) peak = av;
+        if (v == 0) zero_count++;
+        abs_sum += av;
+    }
+    ESP_LOGI(TAG, "%s PCM stats: samples=%u min=%d max=%d peak=%ld avg_abs=%ld zero=%u/%u",
+             stage ? stage : "PCM",
+             (unsigned)count, (int)min_v, (int)max_v,
+             (long)peak, (long)(abs_sum / (int64_t)count),
+             (unsigned)zero_count, (unsigned)count);
 }
 
 static void i2s_set_rate(uint32_t rate);
@@ -162,6 +198,8 @@ static bool audio_init_tx(void)
 {
     if (s_tx) return true;
     i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    cfg.dma_desc_num = TX_DMA_DESC_NUM;
+    cfg.dma_frame_num = TX_DMA_FRAME_NUM;
     esp_err_t err = i2s_new_channel(&cfg, &s_tx, nullptr);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "I2S TX new channel failed: %s", esp_err_to_name(err));
@@ -232,8 +270,19 @@ static void audio_tx_stop(void)
 
 static void audio_init_rx(void)
 {
+    if (s_rx) {
+        ESP_LOGI(TAG, "I2S RX already ready");
+        return;
+    }
     i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-    i2s_new_channel(&cfg, nullptr, &s_rx);
+    cfg.dma_desc_num = RX_DMA_DESC_NUM;
+    cfg.dma_frame_num = RX_DMA_FRAME_NUM;
+    esp_err_t err = i2s_new_channel(&cfg, nullptr, &s_rx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "I2S RX new channel failed: %s", esp_err_to_name(err));
+        s_rx = nullptr;
+        return;
+    }
     i2s_std_config_t rx = {
         .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(RX_SAMPLE_BITS, RX_SLOT_MODE),
@@ -242,15 +291,32 @@ static void audio_init_rx(void)
                       .dout = I2S_GPIO_UNUSED, .din = I2S_RX_SD_PIN,
                       .invert_flags = {} }
     };
-    i2s_channel_init_std_mode(s_rx, &rx);
-    i2s_channel_enable(s_rx);
-    ESP_LOGI(TAG, "I2S RX ready");
+    err = i2s_channel_init_std_mode(s_rx, &rx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "I2S RX init failed: %s", esp_err_to_name(err));
+        i2s_del_channel(s_rx);
+        s_rx = nullptr;
+        return;
+    }
+    err = i2s_channel_enable(s_rx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "I2S RX enable failed: %s", esp_err_to_name(err));
+        i2s_del_channel(s_rx);
+        s_rx = nullptr;
+        return;
+    }
+    ESP_LOGI(TAG, "I2S RX ready: rate=%d bits=%d slot=%s bclk=%d ws=%d din=%d dma=%dx%d",
+             SAMPLE_RATE, (int)RX_SAMPLE_BITS,
+             RX_SLOT_MODE == I2S_SLOT_MODE_STEREO ? "stereo" : "mono",
+             (int)I2S_RX_SCK_PIN, (int)I2S_RX_WS_PIN, (int)I2S_RX_SD_PIN,
+             RX_DMA_DESC_NUM, RX_DMA_FRAME_NUM);
 }
 
 static void audio_deinit(void)
 {
     if (s_tx) { i2s_channel_disable(s_tx); i2s_del_channel(s_tx); s_tx = nullptr; }
     if (s_rx) { i2s_channel_disable(s_rx); i2s_del_channel(s_rx); s_rx = nullptr; }
+    audio_resource_release(TAG, AUDIO_RESOURCE_TX_RX);
     free(s_rec_buf); s_rec_buf = nullptr;
     s_has_rec = false;
     s_rec_samples = 0;
@@ -314,12 +380,120 @@ static bool touch9_pressed(void)
 }
 
 /* ================================================================
+ *  功放 / 扬声器 1kHz 自检音
+ * ================================================================ */
+static void amp_test_tone_task(void *arg)
+{
+    const char *source = (const char *)arg;
+    s_tone_task = xTaskGetCurrentTaskHandle();
+    ESP_LOGI(TAG, "Amp test tone requested: source=%s tx=%p tx_enabled=%d volume=%d%%",
+             source ? source : "manual", s_tx, (int)s_tx_enabled, sys_get_volume());
+
+    if (s_recording || s_rec_playing || s_playing || s_app_closing) {
+        ESP_LOGW(TAG, "Amp test tone skipped: recording=%d rec_playing=%d playing=%d closing=%d",
+                 (int)s_recording, (int)s_rec_playing, (int)s_playing, (int)s_app_closing);
+        s_tone_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
+    if (!audio_tx_start()) {
+        ESP_LOGE(TAG, "Amp test tone failed: I2S TX could not start");
+        set_stream_msg("Tone TX fail");
+        s_tone_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
+
+    i2s_set_rate(SAMPLE_RATE);
+    set_stream_msg("Amp test 1kHz");
+
+    const int tone_hz = 1000;
+    const int duration_ms = 1000;
+    const size_t chunk_samples = 256;
+    const size_t total_samples = (SAMPLE_RATE * duration_ms) / 1000;
+    int16_t *out = (int16_t *)heap_caps_malloc(chunk_samples * 2 * sizeof(int16_t),
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) out = (int16_t *)malloc(chunk_samples * 2 * sizeof(int16_t));
+    if (!out) {
+        ESP_LOGE(TAG, "Amp test tone OOM");
+        audio_tx_stop();
+        s_tone_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
+
+    float amp = 12000.0f * ((float)sys_get_volume() / 100.0f);
+    if (amp < 1200.0f) amp = 1200.0f;
+    size_t sent_samples = 0;
+    size_t total_written = 0;
+    size_t chunks = 0;
+    while (sent_samples < total_samples && !s_app_closing && !s_recording && !s_playing) {
+        size_t n = total_samples - sent_samples;
+        if (n > chunk_samples) n = chunk_samples;
+        for (size_t i = 0; i < n; i++) {
+            float phase = 2.0f * 3.1415926f * (float)tone_hz *
+                          (float)(sent_samples + i) / (float)SAMPLE_RATE;
+            int16_t sample = (int16_t)(sinf(phase) * amp);
+            out[i * 2] = sample;
+            out[i * 2 + 1] = sample;
+        }
+
+        size_t bw = 0;
+        esp_err_t wr = i2s_channel_write(s_tx, out, n * 2 * sizeof(int16_t), &bw, portMAX_DELAY);
+        if (wr != ESP_OK) {
+            ESP_LOGE(TAG, "Amp test tone I2S write failed: %s", esp_err_to_name(wr));
+            break;
+        }
+        chunks++;
+        total_written += bw;
+        if (chunks == 1) {
+            log_pcm_stats("Amp test first TX chunk", out, n * 2);
+            ESP_LOGI(TAG, "Amp test first write ok: bytes=%u", (unsigned)bw);
+        }
+        sent_samples += n;
+    }
+
+    free(out);
+    audio_tx_stop();
+    ESP_LOGI(TAG, "Amp test tone done: hz=%d duration=%dms samples=%u chunks=%u bytes=%u",
+             tone_hz, duration_ms, (unsigned)sent_samples,
+             (unsigned)chunks, (unsigned)total_written);
+    if (!s_app_closing && !s_has_rec) set_stream_msg("Idle");
+    if (!s_app_closing && s_has_rec) set_stream_msg("Ready (rec)");
+    s_tone_task = nullptr;
+    vTaskDeleteWithCaps(nullptr);
+}
+
+static bool start_amp_test_tone(const char *source)
+{
+    if (s_tone_task) {
+        ESP_LOGW(TAG, "%s ignored: amp test already running", source ? source : "Tone");
+        return false;
+    }
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        amp_test_tone_task, "amp_tone", TONE_TASK_STACK, (void *)source, 5,
+        &s_tone_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ok != pdPASS) {
+        s_tone_task = nullptr;
+        ESP_LOGE(TAG, "%s failed to create amp test tone task", source ? source : "Tone");
+        log_heap_state("tone task create failed");
+        return false;
+    }
+    return true;
+}
+
+/* ================================================================
  *  播放录音
  * ================================================================ */
 static void play_rec_task(void *arg)
 {
     s_play_task = xTaskGetCurrentTaskHandle();
+    ESP_LOGI(TAG, "Record playback requested: has_rec=%d buf=%p samples=%u tx=%p tx_enabled=%d volume=%d%%",
+             (int)s_has_rec, s_rec_buf, (unsigned)s_rec_samples,
+             s_tx, (int)s_tx_enabled, sys_get_volume());
     if (!s_has_rec || !s_rec_buf || !s_rec_samples || s_rec_playing) {
+        ESP_LOGW(TAG, "Record playback blocked: has_rec=%d buf=%p samples=%u rec_playing=%d",
+                 (int)s_has_rec, s_rec_buf, (unsigned)s_rec_samples, (int)s_rec_playing);
         s_play_task = nullptr;
         vTaskDeleteWithCaps(nullptr); return;
     }
@@ -332,11 +506,14 @@ static void play_rec_task(void *arg)
     if (!audio_tx_start()) {
         s_rec_playing = false;
         set_stream_msg("Play TX fail");
+        ESP_LOGE(TAG, "Record playback failed: I2S TX could not start");
         s_play_task = nullptr;
         vTaskDeleteWithCaps(nullptr);
         return;
     }
-    int16_t *out = (int16_t *)malloc(1024 * 2 * sizeof(int16_t));
+    int16_t *out = (int16_t *)heap_caps_malloc(1024 * 2 * sizeof(int16_t),
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) out = (int16_t *)malloc(1024 * 2 * sizeof(int16_t));
     if (!out) { s_rec_playing = false; s_play_task = nullptr; vTaskDeleteWithCaps(nullptr); return; }
 
     int16_t peak = 1;
@@ -344,11 +521,14 @@ static void play_rec_task(void *arg)
         int16_t v = s_rec_buf[i] < 0 ? -s_rec_buf[i] : s_rec_buf[i];
         if (v > peak) peak = v;
     }
+    log_pcm_stats("Record playback input", s_rec_buf, s_rec_samples);
     float gain = (32767.f * 0.9f) / (float)peak;
     if (gain > 64.f) gain = 64.f;
     gain *= sys_get_volume() / 100.f;
+    ESP_LOGI(TAG, "Record playback gain: peak=%d gain=%.2f volume=%d%%",
+             (int)peak, (double)gain, sys_get_volume());
 
-    size_t bw = 0, off = 0;
+    size_t bw = 0, off = 0, total_written = 0, chunks = 0, short_writes = 0;
     while (off < s_rec_samples && !s_app_closing && s_rec_playing) {
         size_t n = (s_rec_samples - off > 1024) ? 1024 : (s_rec_samples - off);
         for (size_t i = 0; i < n; i++) {
@@ -362,6 +542,17 @@ static void play_rec_task(void *arg)
             ESP_LOGE(TAG, "Record playback I2S write failed: %s", esp_err_to_name(wr));
             break;
         }
+        chunks++;
+        total_written += bw;
+        if (bw != n * 2 * sizeof(int16_t)) {
+            short_writes++;
+            ESP_LOGW(TAG, "Record playback short write: want=%u got=%u",
+                     (unsigned)(n * 2 * sizeof(int16_t)), (unsigned)bw);
+        }
+        if (chunks == 1) {
+            log_pcm_stats("Record playback first TX chunk mono", out, n * 2);
+            ESP_LOGI(TAG, "Record playback first write ok: bytes=%u", (unsigned)bw);
+        }
         off += n;
     }
     free(out);
@@ -369,6 +560,9 @@ static void play_rec_task(void *arg)
         audio_tx_stop();
     }
     s_rec_playing = false;
+    ESP_LOGI(TAG, "Record playback done: samples=%u chunks=%u bytes=%u short_writes=%u stopped=%d closing=%d",
+             (unsigned)off, (unsigned)chunks, (unsigned)total_written,
+             (unsigned)short_writes, (int)!s_rec_playing, (int)s_app_closing);
     if (!s_app_closing) set_stream_msg("Ready (rec)");
     s_play_task = nullptr;
     vTaskDeleteWithCaps(nullptr);
@@ -380,23 +574,71 @@ static void play_rec_task(void *arg)
 static void record_task(void *arg)
 {
     s_record_task = xTaskGetCurrentTaskHandle();
+    ESP_LOGI(TAG, "Record task start: rx=%p tx=%p tx_enabled=%d heap_internal=%u dma=%u",
+             s_rx, s_tx, (int)s_tx_enabled,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
     if (s_recording || !ensure_record_buffer()) {
+        ESP_LOGW(TAG, "Record task blocked: recording=%d rec_buf=%p", (int)s_recording, s_rec_buf);
+        s_record_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
+    if (!s_rx) {
+        ESP_LOGE(TAG, "Record failed: I2S RX channel is null");
+        set_stream_msg("RX not ready");
+        release_record_buffer_if_idle();
         s_record_task = nullptr;
         vTaskDeleteWithCaps(nullptr);
         return;
     }
     s_recording = true; s_has_rec = false; s_rec_samples = 0;
     set_stream_msg("Recording...");
-    int32_t *tmp = (int32_t *)malloc(512 * sizeof(int32_t));
-    if (!tmp) { s_recording = false; s_record_task = nullptr; vTaskDeleteWithCaps(nullptr); return; }
+    int32_t *tmp = (int32_t *)heap_caps_malloc(512 * sizeof(int32_t),
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) tmp = (int32_t *)malloc(512 * sizeof(int32_t));
+    if (!tmp) {
+        ESP_LOGE(TAG, "Record failed: temp buffer OOM");
+        s_recording = false;
+        s_record_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
     int64_t t0 = esp_timer_get_time();
+    size_t read_calls = 0, read_bytes = 0, empty_reads = 0, read_errors = 0;
+    int32_t raw_min = INT32_MAX;
+    int32_t raw_max = INT32_MIN;
+    int32_t raw_peak = 0;
+    bool first_rx_logged = false;
     while (s_recording && !s_app_closing && s_rec_samples < RECORD_BUF_SIZE) {
         size_t bw = 0;
-        if (i2s_channel_read(s_rx, tmp, 512 * sizeof(int32_t), &bw, 100) == ESP_OK && bw) {
+        esp_err_t rd = i2s_channel_read(s_rx, tmp, 512 * sizeof(int32_t), &bw, 100);
+        if (rd == ESP_OK && bw) {
+            read_calls++;
+            read_bytes += bw;
             size_t n = bw / sizeof(int32_t);
+            if (!first_rx_logged && n >= 4) {
+                first_rx_logged = true;
+                ESP_LOGI(TAG, "Record first RX: bytes=%u raw[0..3]=0x%08lx 0x%08lx 0x%08lx 0x%08lx",
+                         (unsigned)bw,
+                         (unsigned long)tmp[0], (unsigned long)tmp[1],
+                         (unsigned long)tmp[2], (unsigned long)tmp[3]);
+            }
             for (size_t i = 1; i < n && s_rec_samples < (size_t)RECORD_BUF_SIZE; i += 2) {
+                int32_t raw = tmp[i];
+                int32_t av = raw < 0 ? -raw : raw;
+                if (raw < raw_min) raw_min = raw;
+                if (raw > raw_max) raw_max = raw;
+                if (av > raw_peak) raw_peak = av;
                 int16_t s = (int16_t)(tmp[i] >> 16);
                 s_rec_buf[s_rec_samples++] = s;
+            }
+        } else if (rd == ESP_OK) {
+            empty_reads++;
+        } else {
+            read_errors++;
+            if (read_errors <= 3) {
+                ESP_LOGW(TAG, "Record RX read failed: %s", esp_err_to_name(rd));
             }
         }
     }
@@ -404,7 +646,16 @@ static void record_task(void *arg)
     s_recording = false;
     s_has_rec = (!s_app_closing && s_rec_samples > 0);
     if (!s_app_closing) set_stream_msg(s_has_rec ? "Ready (rec)" : "Record failed");
-    ESP_LOGI(TAG, "Recorded %.1f s", (esp_timer_get_time() - t0) / 1e6f);
+    ESP_LOGI(TAG, "Record summary: duration=%.2f s samples=%u read_calls=%u bytes=%u empty=%u errors=%u raw_min=%ld raw_max=%ld raw_peak=%ld",
+             (esp_timer_get_time() - t0) / 1e6f,
+             (unsigned)s_rec_samples, (unsigned)read_calls, (unsigned)read_bytes,
+             (unsigned)empty_reads, (unsigned)read_errors,
+             (long)(raw_min == INT32_MAX ? 0 : raw_min),
+             (long)(raw_max == INT32_MIN ? 0 : raw_max),
+             (long)raw_peak);
+    if (s_has_rec) {
+        log_pcm_stats("Recorded buffer", s_rec_buf, s_rec_samples);
+    }
     if (!s_has_rec) release_record_buffer_if_idle();
     if (s_has_rec) {
         vTaskDelay(pdMS_TO_TICKS(300));
@@ -435,7 +686,8 @@ static void http_rd_task(void *arg)
 {
     s_http_task = xTaskGetCurrentTaskHandle();
     http_ctx_t *ctx = (http_ctx_t *)arg;
-    uint8_t *buf = (uint8_t *)heap_caps_malloc(1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf) buf = (uint8_t *)heap_caps_malloc(1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) buf = (uint8_t *)malloc(1024);
     if (!buf) {
         ESP_LOGE(TAG, "HTTP reader OOM");
@@ -509,17 +761,28 @@ static void stream_mp3_task(void *arg)
     s_playing = true;
     ESP_LOGI(TAG, "Streaming: %s", TOUCH9_URL);
     set_stream_msg("MP3: connecting");
-    audio_tx_start();
+    if (!audio_tx_start()) {
+        set_stream_msg("MP3: I2S unavailable");
+        ESP_LOGE(TAG, "Abort stream: I2S TX is unavailable");
+        s_playing = false;
+        s_stream_task = nullptr;
+        vTaskDeleteWithCaps(nullptr);
+        return;
+    }
     s_last_http_bytes = 0;
     s_last_mp3_frames = 0;
+    s_stream_volume_x100 = 0;
     log_heap_state("stream start");
 
     uint8_t   *ring = (uint8_t *)heap_caps_malloc(URL_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!ring)  ring = (uint8_t *)malloc(URL_RING_SIZE);
     int16_t   *pcm  = (int16_t *)heap_caps_malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pcm) pcm = (int16_t *)heap_caps_malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t),
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!pcm) pcm = (int16_t *)malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t));
-    mp3dec_t  *dec  = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    mp3dec_t  *dec  = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!dec) dec = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!dec) dec = (mp3dec_t *)calloc(1, sizeof(mp3dec_t));
     http_ctx_t *ctx = (http_ctx_t *)malloc(sizeof(http_ctx_t));
     if (ctx) {
@@ -666,11 +929,26 @@ static void stream_mp3_task(void *arg)
             }
             if (info.hz > 0 && info.hz != last_hz) {
                 ESP_LOGI(TAG, "MP3 frame hz=%d ch=%d samples=%d", info.hz, info.channels, samp);
+                log_heap_state("before I2S rate switch");
                 i2s_set_rate(info.hz); last_hz = info.hz;
+                log_heap_state("after I2S rate switch");
             }
-            int vol = sys_get_volume();
-            for (int i = 0; i < samp * info.channels; i++) {
-                int32_t s = (int32_t)pcm[i] * vol / 100;
+            int target_vol_x100 = sys_get_volume() * 100;
+            int total_samples = samp * info.channels;
+            int32_t vol_step = total_samples > 0 ? (target_vol_x100 - s_stream_volume_x100) / total_samples : 0;
+            if (vol_step == 0 && target_vol_x100 != s_stream_volume_x100) {
+                vol_step = (target_vol_x100 > s_stream_volume_x100) ? 1 : -1;
+            }
+            for (int i = 0; i < total_samples; i++) {
+                if (s_stream_volume_x100 != target_vol_x100) {
+                    int32_t next = s_stream_volume_x100 + vol_step;
+                    if ((vol_step > 0 && next > target_vol_x100) ||
+                        (vol_step < 0 && next < target_vol_x100)) {
+                        next = target_vol_x100;
+                    }
+                    s_stream_volume_x100 = next;
+                }
+                int32_t s = (int32_t)pcm[i] * s_stream_volume_x100 / 10000;
                 pcm[i] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
             }
             if (info.channels == 1)
@@ -682,6 +960,9 @@ static void stream_mp3_task(void *arg)
                 ESP_LOGE(TAG, "I2S write failed: %s, bytes=%u",
                          esp_err_to_name(wr), (unsigned)(samp * 2 * 2));
                 break;
+            }
+            if (s_last_mp3_frames == 1) {
+                ESP_LOGI(TAG, "First MP3 PCM written, bytes=%u", (unsigned)w);
             }
         }
         s_paused = false;
@@ -775,19 +1056,19 @@ static bool start_online_stream_from(const char *source)
     return true;
 }
 
-static void gpio40_action(const char *source)
+static void play_button_action(const char *source)
 {
     if (s_rec_playing || s_recording) {
-        ESP_LOGW(TAG, "%s ignored: recorder busy", source ? source : "GPIO40");
+        ESP_LOGW(TAG, "%s ignored: recorder busy", source ? source : "GPIO18");
         set_stream_msg("Busy: recorder");
         return;
     }
     if (s_playing) {
         s_paused = !s_paused;
-        ESP_LOGI(TAG, "%s -> %s", source ? source : "GPIO40", s_paused ? "pause" : "resume");
+        ESP_LOGI(TAG, "%s -> %s", source ? source : "GPIO18", s_paused ? "pause" : "resume");
     }
     else {
-        start_online_stream_from(source ? source : "GPIO40");
+        start_online_stream_from(source ? source : "GPIO18");
     }
 }
 
@@ -795,7 +1076,7 @@ static void btn_task(void *arg)
 {
     ESP_LOGI(TAG, "Button task starting");
     gpio_config_t bc = {
-        .pin_bit_mask = (1ULL << BTN_WAKE_PIN) | (1ULL << BTN_VOL_UP_PIN),
+        .pin_bit_mask = (1ULL << BTN_WAKE_PIN) | (1ULL << BTN_PLAY_PIN),
         .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE
     };
@@ -809,7 +1090,7 @@ static void btn_task(void *arg)
     }
     while (!s_app_closing) {
         bool w = !gpio_get_level(BTN_WAKE_PIN);
-        bool v = !gpio_get_level(BTN_VOL_UP_PIN);
+        bool v = !gpio_get_level(BTN_PLAY_PIN);
         bool t_raw = touch_ready && touch9_pressed();
         if (t_raw) {
             if (touch_stable < 3) touch_stable++;
@@ -841,7 +1122,7 @@ static void btn_task(void *arg)
         if (!w && lw && s_recording) { s_recording = false; }
 
         if (v && !lv) {
-            gpio40_action("GPIO40");
+            play_button_action("GPIO18");
         }
 
         if (t && !lt) {
@@ -890,7 +1171,8 @@ static esp_err_t wav_handler(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Content-Length", ls);
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"rec.wav\"");
     httpd_resp_send_chunk(req, (const char *)&hdr, sizeof(hdr));
-    int16_t *buf = (int16_t *)malloc(512 * 2);
+    int16_t *buf = (int16_t *)heap_caps_malloc(512 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) buf = (int16_t *)malloc(512 * 2);
     if (buf) {
         for (size_t off = 0; off < s_rec_samples; ) {
             size_t n = (s_rec_samples - off > 512) ? 512 : (s_rec_samples - off);
@@ -942,6 +1224,12 @@ void AudioRecorderApp::audio_main_task(void *arg)
         vTaskDelete(nullptr);
         return;
     }
+    if (!audio_resource_acquire(TAG, AUDIO_RESOURCE_TX_RX, 200)) {
+        set_stream_msg("Audio busy");
+        s_init_task = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
     if (!audio_init_tx()) goto done;
     if (s_app_closing) goto done;
     audio_tx_stop();
@@ -960,7 +1248,14 @@ void AudioRecorderApp::audio_main_task(void *arg)
             log_heap_state("button task create failed");
         }
     }
+    if (!s_app_closing) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        start_amp_test_tone("Recorder init");
+    }
 done:
+    if (!s_tx && !s_rx) {
+        audio_resource_release(TAG, AUDIO_RESOURCE_TX_RX);
+    }
     s_init_task = nullptr;
     vTaskDelete(nullptr);
 }
@@ -1046,7 +1341,7 @@ static void touch_poll_cb(lv_timer_t *)
             int vol = (int)pt.x * 100 / w;
             int64_t now = esp_timer_get_time();
             int delta = vol - s_last_vol_pct;
-            if ((delta >= 2 || delta <= -2) && now - s_last_vol_us > 80000) {
+            if ((delta >= 5 || delta <= -5) && now - s_last_vol_us > 180000) {
                 s_last_vol_pct = vol;
                 s_last_vol_us = now;
                 sys_set_volume(vol);
@@ -1120,7 +1415,9 @@ static void status_click_cb(lv_event_t *e)
 {
     (void)e;
     if (s_playing) {
-        gpio40_action("Status Label");
+        play_button_action("Status Label");
+    } else if (!s_recording && !s_rec_playing) {
+        start_amp_test_tone("Status Label");
     }
 }
 
@@ -1158,8 +1455,9 @@ void AudioRecorderApp::build_ui(lv_obj_t *scr)
     lv_obj_t *info = lv_label_create(scr);
     lv_label_set_text(info,
         "GPIO0 : Hold→Record\n"
-        "GPIO40: Play / Pause\n"
+        "GPIO18: Play / Pause\n"
         "GPIO9 : " LV_SYMBOL_AUDIO " Stream MP3\n"
+        "Tap Status: 1kHz Test\n"
         LV_SYMBOL_LEFT LV_SYMBOL_RIGHT " Swipe: Volume");
     lv_obj_set_style_text_color(info, lv_color_hex(0xAAAAAA), 0);
     lv_obj_set_style_text_font(info, &lv_font_montserrat_14, 0);
@@ -1239,6 +1537,7 @@ void AudioRecorderApp::stop_runtime(bool clear_ui)
     }
     if (s_play_task) { vTaskDeleteWithCaps(s_play_task); s_play_task = nullptr; }
     if (s_record_task) { vTaskDeleteWithCaps(s_record_task); s_record_task = nullptr; }
+    if (s_tone_task) { vTaskDeleteWithCaps(s_tone_task); s_tone_task = nullptr; }
     if (s_btn_task) { vTaskDelete(s_btn_task); s_btn_task = nullptr; }
     if (s_http_srv) { httpd_stop(s_http_srv); s_http_srv = nullptr; }
 
@@ -1300,7 +1599,7 @@ bool AudioRecorderApp::run(void)
     s_playing = false; s_rec_playing = false; s_recording = false; s_paused = false; s_app_closing = false;
     s_has_rec = false; s_gpio9_hit = false;
     s_touch9_last_us = 0;
-    s_init_task = nullptr; s_btn_task = nullptr; s_record_task = nullptr; s_play_task = nullptr;
+    s_init_task = nullptr; s_btn_task = nullptr; s_record_task = nullptr; s_play_task = nullptr; s_tone_task = nullptr;
     s_stream_task = nullptr; s_http_task = nullptr; s_ui_timer = nullptr; s_poll_timer = nullptr;
     s_swipe_active = false;
     set_stream_msg("Idle");

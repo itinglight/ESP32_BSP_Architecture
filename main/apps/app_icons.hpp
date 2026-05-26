@@ -16,6 +16,7 @@ extern const lv_image_dsc_t app_icon_flip_clock;
 extern const lv_image_dsc_t app_icon_analog_clock;
 extern const lv_image_dsc_t app_icon_settings;
 extern const lv_image_dsc_t app_icon_calculator;
+extern const lv_image_dsc_t app_icon_led_color;
 
 #ifdef __cplusplus
 }

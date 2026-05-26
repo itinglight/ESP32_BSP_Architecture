@@ -134,7 +134,7 @@ void SettingsApp::on_scan_btn(lv_event_t *e)
 
         lv_obj_t *lbl = lv_label_create(btn);
         char buf[64];
-        snprintf(buf, sizeof(buf), "%s  (%ddBm)", s_scan_ssids[i], ap_list[i].rssi);
+        snprintf(buf, sizeof(buf), "%.32s  (%ddBm)", s_scan_ssids[i], ap_list[i].rssi);
         lv_label_set_text(lbl, buf);
         lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 8, 0);
         lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
@@ -152,6 +152,7 @@ void SettingsApp::on_ap_click(lv_event_t *e)
     intptr_t idx = (intptr_t)lv_obj_get_user_data(btn);
     if (idx < 0 || idx >= 12 || s_scan_ssids[idx][0] == 0) return;
     strncpy(s_target_ssid, s_scan_ssids[idx], 32);
+    s_target_ssid[sizeof(s_target_ssid) - 1] = 0;
 
     if (s_pwd_mbox) { lv_obj_del(s_pwd_mbox); s_pwd_mbox = NULL; }
 

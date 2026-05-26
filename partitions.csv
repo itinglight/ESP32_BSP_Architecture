@@ -1,5 +1,5 @@
 # Name,   Type, SubType, Offset,  Size, Flags
-# Note: 增加 factory 分区到 4MB 以容纳 LVGL + EEZ Studio UI
+# Note: 16MB Flash: keep one large factory app partition for all UI/audio apps.
 nvs,      data, nvs,     0x9000,  0x6000,
 phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x400000,
+factory,  app,  factory, 0x10000, 0x800000,
