@@ -2,7 +2,13 @@
   "permissions": {
     "allow": [
       "Bash(cat /tmp/led_icon.txt >> /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/main/apps/app_icons.c && echo \"Appended OK\")",
-      "Read(//private/tmp/**)"
+      "Read(//private/tmp/**)",
+      "Bash(idf.py fullclean *)",
+      "Bash(idf.py -p /dev/cu.usbmodem* flash)",
+      "Bash(idf.py flash *)",
+      "Bash(ls /dev/cu.* 2>/dev/null)",
+      "Read(//dev/**)",
+      "Bash(xargs ls -la)"
     ]
   }
 }

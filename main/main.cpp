@@ -22,7 +22,7 @@
 #include "lcd.h"
 #include "touch.h"
 #include "lvgl.h"
-#if LV_USE_SYSMON || LV_USE_PERF_MONITOR
+#if LV_USE_SYSMON
 #include "others/sysmon/lv_sysmon.h"
 #endif
 #if LV_USE_DEMO_BENCHMARK
@@ -36,9 +36,12 @@
 #include "audio_app.hpp"
 #include "hearing_aid_app.hpp"
 #include "decibel_app.hpp"
+#include "mic_test_app.hpp"
 #include "flip_clock_app.hpp"
 #include "analog_clock_app.hpp"
 #include "led_color_app.hpp"
+#include "rgb_music_clock_app.hpp"
+#include "touch_gpio9_app.hpp"
 #include "app_icons.hpp"
 #include "system_api.hpp"
 
@@ -66,8 +69,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         snprintf(buf, sizeof(buf), "WiFi: Reconnecting Rayku (%d,%d/%d)",
                  disc ? disc->reason : -1, s_wifi_retry_count, WIFI_MAX_RETRY);
         sys_set_wifi_status(buf);
-        esp_wifi_disconnect();
-        esp_wifi_connect();
+        if (s_wifi_retry_count <= WIFI_MAX_RETRY) {
+            esp_wifi_disconnect();
+            esp_wifi_connect();
+        } else {
+            sys_set_wifi_status("WiFi: Disconnected (tap to retry)");
+        }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         s_wifi_retry_count = 0;
         sys_set_wifi_status("WiFi: Connected Rayku");
@@ -126,10 +133,17 @@ static void wifi_sntp_init(void)
 // 360x360 屏幕自定义样式表
 #include "brookesia_stylesheet_360x360.hpp"
 
-static volatile uint32_t g_frame_count = 0;
-static volatile uint32_t g_flush_count = 0;
-static volatile uint32_t g_flush_pixels = 0;
-extern "C" void lv_draw_sw_rgb565_swap(void*,uint32_t);
+/* RGB565 字节序：CO5300 SPI 期望大端（MSB先），LVGL 输出小端。
+ * 字节交换在 lvgl_flush_cb() 中通过 lv_draw_sw_rgb565_swap() 手动完成。
+ * CONFIG_LV_COLOR_16_SWAP 在 LVGL v9 中不是有效的 Kconfig 选项，不可依赖。 */
+
+/* ---- Queued DMA 优化：DMA 传输与 LVGL 渲染并行 ----
+ * s_dma_sem：计数信号量（max=1, init=1），用于限流 DMA 事务队列。
+ *   flush_cb  : 入队前 Take（等待上一笔 DMA 完成），入队成功后立即 flush_ready
+ *   DMA 回调  : Give（释放槽位，允许下一笔入队）
+ * 效果：LVGL 在等 flush_ready 时已可立即 render 另一缓冲区，与当前 DMA 并行执行。 */
+static SemaphoreHandle_t s_dma_sem = NULL;
+
 static lv_display_t *lvgl_display = NULL;
 static void *g_lvgl_buf1 = NULL;
 static void *g_lvgl_buf2 = NULL;
@@ -210,50 +224,8 @@ static void benchmark_restore_display_buffers(void)
 static int current_hour = 10;
 static int current_min = 30;
 
-// 性能监控标签
-static lv_obj_t *perf_label = NULL;
-static uint32_t g_cpu_usage = 0; // CPU 使用率全局变量
-
 // 触摸指示圆点
 static lv_obj_t *touch_indicator = NULL;
-
-// 性能监控定时器回调
-static void perf_monitor_timer_cb(lv_timer_t *timer)
-{
-    if (perf_label == nullptr) {
-        return;
-    }
-    
-    // 计算 LVGL 有效视觉帧率、flush 次数和全屏等效刷新率
-    static uint32_t last_frame_count = 0;
-    static uint32_t last_flush_count = 0;
-    static uint32_t last_flush_pixels = 0;
-    static TickType_t last_tick = 0;
-    
-    //
-    TickType_t current_tick = xTaskGetTickCount();
-    uint32_t tick_diff = current_tick - last_tick;
-    
-    // 每秒更新一次统计
-    if (tick_diff >= configTICK_RATE_HZ) {
-        uint32_t fps = ((g_frame_count - last_frame_count) * configTICK_RATE_HZ) / tick_diff;
-        uint32_t flush_ps = ((g_flush_count - last_flush_count) * configTICK_RATE_HZ) / tick_diff;
-        uint32_t pixels = g_flush_pixels - last_flush_pixels;
-        uint32_t full_eq = pixels / (EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES);
-        
-        // FPS 是有效视觉帧；EQ 是按像素量折算的全屏等效帧率
-        char buf[64];
-        snprintf(buf, sizeof(buf), "FPS:%lu EQ:%lu F:%lu CPU:%lu%%",
-                 (unsigned long)fps, (unsigned long)full_eq,
-                 (unsigned long)flush_ps, (unsigned long)g_cpu_usage);
-        lv_label_set_text(perf_label, buf);
-        
-        last_frame_count = g_frame_count;
-        last_flush_count = g_flush_count;
-        last_flush_pixels = g_flush_pixels;
-        last_tick = current_tick;
-    }
-}
 
 // StatusBar 时钟更新定时器回调（参考 Waveshare 示例）
 static void status_bar_clock_timer_cb(lv_timer_t *timer)
@@ -555,82 +527,110 @@ static void lvgl_rounder_cb(lv_event_t *e)
     area->y2 |=  1;
 }
 
-/* 单次 flush 覆盖面积超过屏幕的 5% 才算"有效帧"（过滤 FPS 标签等微小更新） */
-#define FRAME_AREA_THRESHOLD  (EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES / 20)
-#define TE_WAIT_AREA_THRESHOLD (EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES / 8)
+/* ✅ 优化3: TE 等待阈值提高到全屏 90%。
+ * - 原来 80%（4/5），大多数滚动帧都会等 TE，引入 ~8ms/帧延迟。
+ * - 改为 90%（9/10），只有真正的全屏刷新才同步 TE，消除大部分等待。
+ * - 如果完全不在意撕裂，可改为 ULONG_MAX（永不等 TE）。             */
+#define TE_WAIT_AREA_THRESHOLD    (EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES * 9 / 10)
 
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
-    static uint32_t s_flush_n     = 0;
-    static uint32_t s_frame_pixels = 0;   /* 当前渲染周期累计像素数 */
-
     esp_lcd_panel_handle_t panel_handle = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
 
     int w = area->x2 - area->x1 + 1;
     int h = area->y2 - area->y1 + 1;
     uint32_t pixels = (uint32_t)(w * h);
-    s_frame_pixels += pixels;
-    g_flush_pixels = g_flush_pixels + pixels;
-    g_flush_count = g_flush_count + 1;
+
+    /* CO5300 SPI 期望大端字节序（MSB先），LVGL 渲染输出小端 RGB565。
+     * 在 flush 阶段手动做字节交换，确保颜色正确显示。
+     * CONFIG_LV_COLOR_16_SWAP 在 LVGL v9 中不是有效的 Kconfig 选项，必须手动交换。 */
+    lv_draw_sw_rgb565_swap(px_map, pixels);
 
     bool is_last_flush = lv_display_flush_is_last(disp);
-    if (is_last_flush) {
-        /* 只有本周期累计像素 > 阈值才算一次"视觉帧" */
-        if (s_frame_pixels >= FRAME_AREA_THRESHOLD) {
-            uint32_t temp = g_frame_count;
-            g_frame_count = temp + 1;
-        }
-        ++s_flush_n; /* 保留计数但不打印，避免日志刷屏 */
-        s_frame_pixels = 0;
-    }
 
-    lv_draw_sw_rgb565_swap(px_map, w * h);
+    /* 仅在最后一片且本次刷新面积 ≥ 90% 屏幕时等 TE：
+     * - 小/中区域更新（标签/图标/局部动画）不等，消除额外延迟
+     * - 几乎全屏刷新才等 TE，保留必要的撕裂保护 */
     if (is_last_flush && pixels >= TE_WAIT_AREA_THRESHOLD) {
         LCD_WaitTE();
     }
-    esp_err_t err = esp_lcd_panel_draw_bitmap(panel_handle, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px_map);
-    if (err != ESP_OK) {
-        lv_display_flush_ready(disp);
+
+    /* ✅ 优化: Queued DMA overlap
+     * Take 信号量：等待上一笔 DMA 事务完成，确保 px_map 对应的缓冲区不再被 SPI DMA 读取。
+     * 超时 50ms（正常情况 << 5ms），防止 DMA 回调丢失时死锁。 */
+    if (s_dma_sem) {
+        xSemaphoreTake(s_dma_sem, pdMS_TO_TICKS(50));
     }
+
+    esp_err_t err = esp_lcd_panel_draw_bitmap(panel_handle,
+                                               area->x1, area->y1,
+                                               area->x2 + 1, area->y2 + 1,
+                                               px_map);
+    if (err != ESP_OK) {
+        /* 入队失败：还原信号量槽位，直接通知 LVGL */
+        if (s_dma_sem) xSemaphoreGive(s_dma_sem);
+        lv_display_flush_ready(disp);
+        return;
+    }
+
+    /* DMA 已成功入队：立即通知 LVGL 该缓冲区可供下一帧渲染。
+     * LVGL 将使用另一块缓冲区开始渲染，与此同时 DMA 并行传输当前缓冲区。
+     * 下一次 flush_cb 调用会在 Take 处阻塞，直到本笔 DMA 完成（回调 Give）。 */
+    lv_display_flush_ready(disp);
 }
 
+/* DMA 完成回调（ISR 上下文）：释放信号量槽位，允许 flush_cb 入队下一笔事务。
+ * 注意：flush_ready 已移至 flush_cb 中 DMA 入队成功后立即调用，此处不再调用。 */
 static void lvgl_flush_done_cb(void *ctx)
 {
-    lv_display_t *disp = (lv_display_t *)ctx;
-    if (disp) {
-        lv_display_flush_ready(disp);
+    BaseType_t woken = pdFALSE;
+    if (s_dma_sem) {
+        xSemaphoreGiveFromISR(s_dma_sem, &woken);
     }
+    if (woken) portYIELD_FROM_ISR();
 }
+
+/* 触摸防抖：连续 TOUCH_DEBOUNCE_RELEASE 次无触点才上报释放，避免短暂断触引起滑动中断 */
+#define TOUCH_DEBOUNCE_RELEASE  2
 
 static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     esp_lcd_touch_handle_t touch_handle = (esp_lcd_touch_handle_t)lv_indev_get_user_data(indev);
-    
+
+    /* 保存上一帧坐标，抬手时仍返回最后有效点，让 LVGL 完成 fling 计算 */
+    static lv_point_t s_last_point = {0, 0};
+    static uint8_t    s_release_cnt = 0;
+
     esp_lcd_touch_point_data_t touch_point;
     uint8_t touch_cnt = 0;
-    
-    // 读取触摸数据（使用新 API）
+
     esp_lcd_touch_read_data(touch_handle);
     esp_err_t ret = esp_lcd_touch_get_data(touch_handle, &touch_point, &touch_cnt, 1);
-    
+
     if (ret == ESP_OK && touch_cnt > 0) {
-        // 持续上报触摸坐标，支持滑动
-        data->point.x = touch_point.x;
-        data->point.y = touch_point.y;
-        data->state = LV_INDEV_STATE_PRESSED;
-        
-        // 显示触摸指示圆点
+        s_last_point.x = touch_point.x;
+        s_last_point.y = touch_point.y;
+        s_release_cnt  = 0;
+        data->point    = s_last_point;
+        data->state    = LV_INDEV_STATE_PRESSED;
+
+        /* 触摸指示圆点：仅在坐标真正改变时才移动，减少无效重绘 */
         if (touch_indicator != NULL) {
-            lv_obj_set_pos(touch_indicator, touch_point.x - 10, touch_point.y - 10);  // 圆点半径 10，居中对齐
+            lv_obj_set_pos(touch_indicator, touch_point.x - 10, touch_point.y - 10);
             lv_obj_clear_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);
         }
     } else {
-        // 触摸释放
-        data->state = LV_INDEV_STATE_RELEASED;
-        
-        // 隐藏触摸指示圆点
-        if (touch_indicator != NULL) {
-            lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);
+        s_release_cnt++;
+        if (s_release_cnt >= TOUCH_DEBOUNCE_RELEASE) {
+            data->point = s_last_point;   /* 抬手时返回最后坐标 */
+            data->state = LV_INDEV_STATE_RELEASED;
+            if (touch_indicator != NULL) {
+                lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);
+            }
+        } else {
+            /* 防抖窗口内仍上报按下，维持手势连续性 */
+            data->point = s_last_point;
+            data->state = LV_INDEV_STATE_PRESSED;
         }
     }
 }
@@ -695,11 +695,32 @@ static void lvgl_task(void *arg)
         sb.flags.enable_wifi_icon_common_size = 0;
         sb.flags.enable_clock = 1;
     }
-    /* ---- 翻页滑动动画 ---- */
+    /* ---- 图标网格布局：4 个/页（2 列 × 2 行）----
+     *
+     * 实际尺寸链（修正版）：
+     *   屏幕 466px，状态栏 12% = 56px → app_launcher 可用高度 = 410px
+     *   table.size = 100% × 85% of 410 = 466 × 348 px  ← 关键：从 70% 改为 85%
+     *   icon.main = 160×160 px
+     *   每页列数 = floor(466 / 160) = 2  ✓
+     *   每页行数 = floor(348 / 160) = 2  ✓  （70% 时 = floor(287/160) = 1，只有 2 个！）
+     *   → 2 × 2 = 4 个/页  ✓
+     *
+     * 指示点区域剩余：410 - 348 = 62px，indicator 高度 20px + offset 30px = 50px，够用。 */
     {
         auto &al = custom_stylesheet->home.app_launcher.data;
-        al.flags.enable_table_scroll_anim = 1;   // 松手后 snap 动画
-        al.table.default_num = 3;                 // 只按需创建页面，不预创空页
+        /* table 高度从默认 70% 提高到 85%，为 2 行 160px 图标留足空间 */
+        al.table.size = ESP_BROOKESIA_STYLE_SIZE_RECT_PERCENT(100, 85);
+        /* 图标格子：160×160 px */
+        al.icon.main.size          = ESP_BROOKESIA_STYLE_SIZE_SQUARE(160);
+        /* 图标图片跟随放大（原来 98/140 ≈ 70%，保持比例 → 112）*/
+        al.icon.image.default_size = ESP_BROOKESIA_STYLE_SIZE_SQUARE(112);
+        al.icon.image.press_size   = ESP_BROOKESIA_STYLE_SIZE_SQUARE(100);
+        /* 行间距：图标更大后适当减少内边距 */
+        al.icon.main.layout_row_pad = 6;
+
+        /* 关闭 snap 弹簧动画 */
+        al.flags.enable_table_scroll_anim = 0;
+        al.table.default_num = 3;
     }
 
     /* ---- 手势指示条回弹动画 ---- */
@@ -800,6 +821,14 @@ static void lvgl_task(void *arg)
     } else {
         printf("Decibel APP installed successfully\n");
     }
+    // 11b. Microphone Test
+    MicTestApp *mic_test_app = new MicTestApp();
+    if (!phone->installApp(mic_test_app)) {
+        printf("Failed to install Mic Test APP\n");
+        delete mic_test_app;
+    } else {
+        printf("Mic Test APP installed successfully\n");
+    }
     // 12. Flip Clock
     FlipClockApp *flip_clock_app = new FlipClockApp();
     if (!phone->installApp(flip_clock_app)) {
@@ -832,6 +861,24 @@ static void lvgl_task(void *arg)
         delete led_color_app;
     } else {
         printf("LED Color APP installed successfully\n");
+    }
+
+    // RGB Music Clock APP
+    RgbMusicClockApp *rgb_music_clock_app = new RgbMusicClockApp();
+    if (!phone->installApp(rgb_music_clock_app)) {
+        printf("Failed to install RGB Music Clock APP\n");
+        delete rgb_music_clock_app;
+    } else {
+        printf("RGB Music Clock APP installed successfully\n");
+    }
+
+    // GPIO9 capacitive touch detector
+    TouchGpio9App *touch_gpio9_app = new TouchGpio9App();
+    if (!phone->installApp(touch_gpio9_app)) {
+        printf("Failed to install Touch GPIO9 APP\n");
+        delete touch_gpio9_app;
+    } else {
+        printf("Touch GPIO9 APP installed successfully\n");
     }
 
     // 4. 计算器 APP
@@ -892,66 +939,54 @@ static void lvgl_task(void *arg)
         printf("Warning: StatusBar is nullptr\n");
     }
     
-    /* FPS 标签：不透明黑底白字，避免半透明混合产生绿色横线 */
-    perf_label = lv_label_create(lv_layer_top());
-    lv_label_set_text(perf_label, "FPS:--");
-    lv_obj_set_style_text_color(perf_label, lv_color_white(), 0);
-    lv_obj_set_style_text_font(perf_label, &lv_font_montserrat_14, 0);
-    lv_obj_align(perf_label, LV_ALIGN_TOP_MID, 0, 70);
-    lv_obj_set_style_bg_opa(perf_label, LV_OPA_COVER, 0);   /* 不透明 — 消除混合 artifact */
-    lv_obj_set_style_bg_color(perf_label, lv_color_black(), 0);
-    lv_obj_add_flag(perf_label, LV_OBJ_FLAG_FLOATING);
-    lv_timer_create(perf_monitor_timer_cb, 1000, NULL);
-    printf("Perf label created (opaque bg)\n");
+    /* LVGL 内置性能监控会在屏幕上叠加 FPS/CPU 信息，正常运行时保持关闭。 */
 
-    /* 触摸指示圆点：不透明红色 */
+    /* 触摸指示圆点：仅在 DEBUG 模式下启用。
+     * 生产构建中禁用：该圆点每次触摸移动都会触发 lv_layer_top() 的 dirty area，
+     * 导致 LVGL 每帧额外重绘一个 20×20 区域，并污染 display dirty rect 合并逻辑，
+     * 对滑动流畅度有可见影响。 */
+#if CONFIG_LOG_MAXIMUM_LEVEL >= 4  /* 仅 DEBUG log level 时显示 */
     touch_indicator = lv_obj_create(lv_layer_top());
     lv_obj_set_size(touch_indicator, 20, 20);
     lv_obj_set_style_radius(touch_indicator, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(touch_indicator, lv_color_hex(0xFF0000), 0);
-    lv_obj_set_style_bg_opa(touch_indicator, LV_OPA_COVER, 0);  /* 不透明 */
+    lv_obj_set_style_bg_opa(touch_indicator, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(touch_indicator, 0, 0);
     lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(touch_indicator, LV_OBJ_FLAG_FLOATING);
     lv_obj_clear_flag(touch_indicator, LV_OBJ_FLAG_CLICKABLE);
-    printf("Touch indicator created (opaque)\n");
+    printf("Touch indicator created (DEBUG only)\n");
+#else
+    touch_indicator = NULL;  /* 正式构建：不创建，touch_read_cb 中 NULL 检查会跳过移动 */
+    printf("Touch indicator disabled (release build)\n");
+#endif
 
     // 强制首帧渲染：确保 Brookesia home screen 立即绘制到屏幕
     lv_obj_invalidate(lv_scr_act());
     lv_refr_now(lvgl_display);
 
-    // LVGL 主循环
+    /* ---- LVGL 主循环 ----
+     * 策略：lv_timer_handler() 返回下次最早定时器到期时间（ms）。
+     * - 若 < 2ms：直接 taskYIELD，不睡眠，保持高帧率（触摸/动画活跃时）
+     * - 若 2~50ms：精确延迟，节省 CPU
+     * - 上限 50ms（避免触摸响应超过 50ms）                              */
     while (1) {
-        int64_t start_time = esp_timer_get_time();
-
-        // 如果 EEZ UI 激活，驱动 flow 引擎
         if (eez_ui_active) {
             ui_tick();
         }
 
         uint32_t task_delay_ms = lv_timer_handler();
-        
-        int64_t end_time = esp_timer_get_time();
-        uint32_t busy_time_us = (uint32_t)(end_time - start_time);
 
-        if (task_delay_ms > 100) {
-            task_delay_ms = 100;
-        } else if (task_delay_ms < 1) {
-            task_delay_ms = 1;
-        }
-        
-        // 简单计算当前任务 CPU 占用率 = 工作时间 / (工作时间 + 睡眠时间)
-        uint32_t total_time_us = busy_time_us + (task_delay_ms * 1000);
-        if (total_time_us > 0) {
-            uint32_t current_cpu = (busy_time_us * 100) / total_time_us;
-            // 简单平滑处理
-            static uint32_t cpu_avg = 0;
-            if (cpu_avg == 0) cpu_avg = current_cpu;
-            cpu_avg = (cpu_avg * 9 + current_cpu) / 10;
-            g_cpu_usage = cpu_avg;
+        /* 限制延迟范围 */
+        if (task_delay_ms > 50) {
+            task_delay_ms = 50;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(task_delay_ms));
+        if (task_delay_ms <= 1) {
+            taskYIELD();   /* 有待处理任务，让出一个 tick 后立即返回 */
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(task_delay_ms));
+        }
     }
 }
 
@@ -971,18 +1006,16 @@ extern "C" void app_main(void)
     lv_init();
     printf("LVGL initialized\n");
 
+    /* ---- Queued DMA 信号量：计数上限 1，初始值 1（首次 flush_cb 可直接入队）---- */
+    s_dma_sem = xSemaphoreCreateCounting(1, 1);
+    assert(s_dma_sem != NULL);
+
     // 创建 LVGL 显示器
     lvgl_display = lv_display_create(EXAMPLE_LCD_H_RES, EXAMPLE_LCD_V_RES);
     lv_display_set_color_format(lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(lvgl_display, lvgl_flush_cb);
     lv_display_set_user_data(lvgl_display, panel_handle);
     LCD_SetFlushDoneCallback(lvgl_flush_done_cb, lvgl_display);
-
-    /* 初始化 sysmon 性能监控后端，benchmark 订阅 perf_sysmon_backend.subject 需要它
-     * LV_USE_PERF_MONITOR_LOG_MODE=y → sysmon 内置标签自动隐藏，不影响正常 UI */
-#if LV_USE_PERF_MONITOR
-    lv_sysmon_show_performance(lvgl_display);
-#endif
 
     printf("Display created\n");
 
@@ -1030,6 +1063,17 @@ extern "C" void app_main(void)
     lv_indev_set_read_cb(lvgl_touch_indev, lvgl_touch_read_cb);
     lv_indev_set_user_data(lvgl_touch_indev, touch_handle);
     lv_indev_set_display(lvgl_touch_indev, lvgl_display);
+
+    /* ---- 触摸/滚动跟手参数调优 ----
+     * scroll_limit : 触发滚动所需的最小移动像素（默认 10）→ 5px，更快响应手指移动
+     * scroll_throw  : 松手后惯性衰减系数（默认 10，越大衰减越快越果断）
+     *                → 18：松手后约 3~4 帧停止，减少低帧率下的"拖尾卡顿帧"
+     *                （原来 6 会产生 10~20 帧减速动画，在 20fps 硬件上视觉最糟糕）
+     * long_press_time: 长按触发时间 ms（默认 400）→ 500，避免快速滑动误触长按 */
+    lv_indev_set_scroll_limit(lvgl_touch_indev, 5);
+    lv_indev_set_scroll_throw(lvgl_touch_indev, 18);
+    lv_indev_set_long_press_time(lvgl_touch_indev, 500);
+    printf("Touch indev tuned: scroll_limit=5 scroll_throw=18 long_press=500ms\n");
     printf("Touch input device registered\n");
 
     printf("Free heap before tasks: %lu KB (PSRAM+internal)\n",

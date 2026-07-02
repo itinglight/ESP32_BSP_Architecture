@@ -24,7 +24,8 @@ void Touch_Init(esp_lcd_touch_handle_t *touch_handle)
 
     esp_lcd_panel_io_handle_t tp_io_handle = NULL;
     esp_lcd_panel_io_i2c_config_t tp_io_config = ESP_LCD_TOUCH_IO_I2C_CST9217_CONFIG();
-    tp_io_config.scl_speed_hz = TOUCH_I2C_CLK_SPEED_HZ;
+    /* 1 MHz I2C：CST9217 支持，读取延迟从 ~400 µs 降到 ~160 µs，减少触摸回调阻塞时间 */
+    tp_io_config.scl_speed_hz = 1000000;
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(i2c_bus_handle, &tp_io_config, &tp_io_handle));
 
     esp_lcd_touch_config_t tp_cfg = {

@@ -24,6 +24,7 @@
 #include "freertos/idf_additions.h"
 
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
@@ -47,22 +48,23 @@
 #define BTN_WAKE_PIN        ((gpio_num_t)0)
 #define BTN_PLAY_PIN        ((gpio_num_t)18)
 #define TOUCH_BUTTON_CH     TOUCH_PAD_NUM9
-#define TOUCH_SENSITIVITY   0.1f
+#define TOUCH_SENSITIVITY   0.06f
+#define TOUCH_MIN_DELTA     35u
 
 /* ---- 音频参数 ---- */
 #define SAMPLE_RATE         16000
 #define SAMPLE_BITS         ((i2s_data_bit_width_t)16)
 #define RX_SAMPLE_BITS      I2S_DATA_BIT_WIDTH_32BIT
 #define RX_SLOT_MODE        I2S_SLOT_MODE_STEREO
-#define TX_DMA_DESC_NUM     4
-#define TX_DMA_FRAME_NUM    128
+#define TX_DMA_DESC_NUM     3
+#define TX_DMA_FRAME_NUM    64
 #define RX_DMA_DESC_NUM     2
-#define RX_DMA_FRAME_NUM    64
+#define RX_DMA_FRAME_NUM    32
 #define RECORD_SECONDS      3
 #define RECORD_BUF_SIZE     (SAMPLE_RATE * RECORD_SECONDS)
 
 /* ---- 在线 MP3 ---- */
-#define TOUCH9_URL          "http://192.168.11.92:8007/fushishanxia.mp3"
+#define TOUCH9_URL          "http://192.168.11.92:8007/videoplayback.mp3"
 #define URL_RING_SIZE       (16 * 1024)
 #define URL_STREAM_SIZE     (8 * 1024)
 #define STREAM_TASK_STACK   (24 * 1024)
@@ -71,8 +73,11 @@
 #define PLAY_TASK_STACK     (6 * 1024)
 #define BTN_TASK_STACK      (6 * 1024)
 #define TONE_TASK_STACK     (4 * 1024)
+#define INIT_TASK_STACK     (6 * 1024)
 #define SILENCE_SAMPLES     2048
 #define ENABLE_RECORDER_BRIGHTNESS_SWIPE 0
+/* HTTP WAV 下载服务器：关闭可节省约 10KB 内部 RAM（httpd socket 结构）*/
+#define ENABLE_HTTP_WAV_SERVER 0
 
 /* ---- 圆形屏安全区 ---- */
 #define SAFE_X      68     /* 内切矩形左边界 */
@@ -120,7 +125,7 @@ static int64_t   s_touch9_debug_last_us = 0;
 static uint32_t  s_last_http_bytes = 0;
 static uint32_t  s_last_mp3_frames = 0;
 static int32_t   s_stream_volume_x100 = 0;
-static int16_t   s_silence_buf[SILENCE_SAMPLES] = {};
+EXT_RAM_BSS_ATTR static int16_t s_silence_buf[SILENCE_SAMPLES] = {};
 
 static void release_record_buffer_if_idle(void)
 {
@@ -312,10 +317,20 @@ static void audio_init_rx(void)
              RX_DMA_DESC_NUM, RX_DMA_FRAME_NUM);
 }
 
+static void audio_deinit_rx(void)
+{
+    if (s_rx) {
+        i2s_channel_disable(s_rx);
+        i2s_del_channel(s_rx);
+        s_rx = nullptr;
+        ESP_LOGI(TAG, "I2S RX released");
+    }
+}
+
 static void audio_deinit(void)
 {
     if (s_tx) { i2s_channel_disable(s_tx); i2s_del_channel(s_tx); s_tx = nullptr; }
-    if (s_rx) { i2s_channel_disable(s_rx); i2s_del_channel(s_rx); s_rx = nullptr; }
+    audio_deinit_rx();
     audio_resource_release(TAG, AUDIO_RESOURCE_TX_RX);
     free(s_rec_buf); s_rec_buf = nullptr;
     s_has_rec = false;
@@ -325,6 +340,17 @@ static void audio_deinit(void)
 /* ================================================================
  *  电容触摸 GPIO9
  * ================================================================ */
+static uint32_t touch9_abs_delta(uint32_t a, uint32_t b)
+{
+    return a > b ? a - b : b - a;
+}
+
+static uint32_t touch9_threshold(void)
+{
+    uint32_t threshold = (uint32_t)(s_touch_base * TOUCH_SENSITIVITY);
+    return threshold > TOUCH_MIN_DELTA ? threshold : TOUCH_MIN_DELTA;
+}
+
 static bool touch9_init(void)
 {
     esp_err_t err = touch_pad_init();
@@ -345,20 +371,34 @@ static bool touch9_init(void)
     touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER);
     touch_pad_fsm_start();
     vTaskDelay(pdMS_TO_TICKS(180));
-    s_touch_base = 0;
-    for (int r = 0; r < 10; r++) {
-        touch_pad_read_benchmark(TOUCH_BUTTON_CH, &s_touch_base);
-        if (s_touch_base > 0) break;
-        vTaskDelay(pdMS_TO_TICKS(40));
+
+    uint64_t sum = 0;
+    uint32_t min_v = UINT32_MAX;
+    uint32_t max_v = 0;
+    int count = 0;
+    for (int r = 0; r < 16; r++) {
+        uint32_t raw = 0;
+        err = touch_pad_read_raw_data(TOUCH_BUTTON_CH, &raw);
+        if (err == ESP_OK && raw > 0) {
+            sum += raw;
+            if (raw < min_v) min_v = raw;
+            if (raw > max_v) max_v = raw;
+            count++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
+    s_touch_base = count > 0 ? (uint32_t)(sum / (uint32_t)count) : 0;
     if (!s_touch_base) {
-        ESP_LOGW(TAG, "Touch9 baseline unavailable; GPIO9 stream disabled");
+        ESP_LOGW(TAG, "Touch9 raw baseline unavailable; GPIO9 stream disabled");
         return false;
     }
-    touch_pad_set_thresh(TOUCH_BUTTON_CH, (uint32_t)(s_touch_base * TOUCH_SENSITIVITY));
-    ESP_LOGI(TAG, "Touch9 base=%lu thresh=%lu",
+    touch_pad_set_thresh(TOUCH_BUTTON_CH, touch9_threshold());
+    ESP_LOGI(TAG, "Touch9 raw base=%lu min=%lu max=%lu samples=%d thresh=%lu",
              (unsigned long)s_touch_base,
-             (unsigned long)(uint32_t)(s_touch_base * TOUCH_SENSITIVITY));
+             (unsigned long)min_v,
+             (unsigned long)max_v,
+             count,
+             (unsigned long)touch9_threshold());
     return true;
 }
 
@@ -367,8 +407,8 @@ static bool touch9_pressed(void)
     if (!s_touch_base) return false;
     uint32_t v = 0;
     touch_pad_read_raw_data(TOUCH_BUTTON_CH, &v);
-    uint32_t diff = (v > s_touch_base) ? (v - s_touch_base) : (s_touch_base - v);
-    uint32_t threshold = (uint32_t)(s_touch_base * TOUCH_SENSITIVITY);
+    uint32_t diff = touch9_abs_delta(v, s_touch_base);
+    uint32_t threshold = touch9_threshold();
     int64_t now = esp_timer_get_time();
     if (now - s_touch9_debug_last_us > 2000 * 1000) {
         s_touch9_debug_last_us = now;
@@ -466,6 +506,11 @@ static void amp_test_tone_task(void *arg)
 
 static bool start_amp_test_tone(const char *source)
 {
+    if (!s_tx) {
+        ESP_LOGW(TAG, "%s ignored: audio TX not ready yet", source ? source : "Tone");
+        set_stream_msg(s_init_task ? "Audio starting" : "Audio not ready");
+        return false;
+    }
     if (s_tone_task) {
         ESP_LOGW(TAG, "%s ignored: amp test already running", source ? source : "Tone");
         return false;
@@ -584,6 +629,10 @@ static void record_task(void *arg)
         vTaskDeleteWithCaps(nullptr);
         return;
     }
+    /* 懒加载：仅在录音时初始化 RX，避免长期占用内部 DMA RAM */
+    if (!s_rx) {
+        audio_init_rx();
+    }
     if (!s_rx) {
         ESP_LOGE(TAG, "Record failed: I2S RX channel is null");
         set_stream_msg("RX not ready");
@@ -644,6 +693,8 @@ static void record_task(void *arg)
     }
     free(tmp);
     s_recording = false;
+    /* 录音结束立即释放 RX，归还内部 DMA RAM 给流式播放 */
+    audio_deinit_rx();
     s_has_rec = (!s_app_closing && s_rec_samples > 0);
     if (!s_app_closing) set_stream_msg(s_has_rec ? "Ready (rec)" : "Record failed");
     ESP_LOGI(TAG, "Record summary: duration=%.2f s samples=%u read_calls=%u bytes=%u empty=%u errors=%u raw_min=%ld raw_max=%ld raw_peak=%ld",
@@ -781,8 +832,8 @@ static void stream_mp3_task(void *arg)
     if (!pcm) pcm = (int16_t *)heap_caps_malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t),
                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!pcm) pcm = (int16_t *)malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t));
-    mp3dec_t  *dec  = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!dec) dec = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    mp3dec_t  *dec  = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!dec) dec = (mp3dec_t *)heap_caps_calloc(1, sizeof(mp3dec_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!dec) dec = (mp3dec_t *)calloc(1, sizeof(mp3dec_t));
     http_ctx_t *ctx = (http_ctx_t *)malloc(sizeof(http_ctx_t));
     if (ctx) {
@@ -1146,8 +1197,9 @@ static void btn_task(void *arg)
 }
 
 /* ================================================================
- *  HTTP 服务
+ *  HTTP 服务（默认禁用，节省约 10KB 内部 RAM；需要时设 ENABLE_HTTP_WAV_SERVER=1）
  * ================================================================ */
+#if ENABLE_HTTP_WAV_SERVER
 static esp_err_t wav_handler(httpd_req_t *req)
 {
     if (!s_has_rec || !s_rec_buf || !s_rec_samples) {
@@ -1212,6 +1264,7 @@ static void http_start(void)
         ESP_LOGI(TAG, "HTTP server started");
     }
 }
+#endif /* ENABLE_HTTP_WAV_SERVER */
 
 /* ================================================================
  *  初始化任务（独立运行，不阻塞 LVGL）
@@ -1219,11 +1272,17 @@ static void http_start(void)
 void AudioRecorderApp::audio_main_task(void *arg)
 {
     s_init_task = xTaskGetCurrentTaskHandle();
+    ESP_LOGI(TAG, "Audio init task start: heap_internal=%u dma=%u psram=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     if (s_app_closing) {
+        ESP_LOGW(TAG, "Audio init aborted: app closing");
         s_init_task = nullptr;
         vTaskDelete(nullptr);
         return;
     }
+    set_stream_msg("Audio init");
     if (!audio_resource_acquire(TAG, AUDIO_RESOURCE_TX_RX, 200)) {
         set_stream_msg("Audio busy");
         s_init_task = nullptr;
@@ -1233,10 +1292,7 @@ void AudioRecorderApp::audio_main_task(void *arg)
     if (!audio_init_tx()) goto done;
     if (s_app_closing) goto done;
     audio_tx_stop();
-    if (s_app_closing) goto done;
-    audio_init_rx();
-    if (s_app_closing) goto done;
-    http_start();
+    /* I2S RX 和 HTTP 服务器延迟初始化，避免浪费内部 RAM */
     if (!s_app_closing) {
         BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
             btn_task, "audio_btn", BTN_TASK_STACK, nullptr, 4, &s_btn_task, 0,
@@ -1253,9 +1309,12 @@ void AudioRecorderApp::audio_main_task(void *arg)
         start_amp_test_tone("Recorder init");
     }
 done:
-    if (!s_tx && !s_rx) {
+    /* RX 现在是懒加载，只要 TX 失败才需要归还 resource */
+    if (!s_tx) {
         audio_resource_release(TAG, AUDIO_RESOURCE_TX_RX);
     }
+    ESP_LOGI(TAG, "Audio init task done: tx=%p rx=%p closing=%d",
+             s_tx, s_rx, (int)s_app_closing);
     s_init_task = nullptr;
     vTaskDelete(nullptr);
 }
@@ -1533,17 +1592,22 @@ void AudioRecorderApp::stop_runtime(bool clear_ui)
     }
     bool stream_still_running = (s_stream_task || s_http_task);
     if (stream_still_running) {
-        ESP_LOGW(TAG, "audio stream still stopping after %d ms; keep resources for safe teardown", wait_ms);
+        ESP_LOGW(TAG, "audio stream still stopping after %d ms; force delete and release resources", wait_ms);
+        if (s_http_task) { vTaskDelete(s_http_task); s_http_task = nullptr; }
+        if (s_stream_task) { vTaskDeleteWithCaps(s_stream_task); s_stream_task = nullptr; }
+        if (s_stream_client) { esp_http_client_cleanup(s_stream_client); s_stream_client = nullptr; }
     }
     if (s_play_task) { vTaskDeleteWithCaps(s_play_task); s_play_task = nullptr; }
     if (s_record_task) { vTaskDeleteWithCaps(s_record_task); s_record_task = nullptr; }
     if (s_tone_task) { vTaskDeleteWithCaps(s_tone_task); s_tone_task = nullptr; }
     if (s_btn_task) { vTaskDelete(s_btn_task); s_btn_task = nullptr; }
+#if ENABLE_HTTP_WAV_SERVER
     if (s_http_srv) { httpd_stop(s_http_srv); s_http_srv = nullptr; }
+#endif
 
-    if (!stream_still_running) {
-        audio_deinit();
-    }
+    // Always release all I2S resources — even if stream tasks were force-deleted.
+    // audio_deinit() is idempotent (checks s_tx != nullptr, s_rx != nullptr).
+    audio_deinit();
     set_stream_msg("Idle");
 
     if (clear_ui) {
@@ -1583,7 +1647,21 @@ void AudioRecorderApp::start_runtime(void)
     if (s_status_lbl && !s_poll_timer) {
         s_poll_timer = lv_timer_create(touch_poll_cb, 30, nullptr);
     }
-    xTaskCreate(audio_main_task, "audio_init", 6144, nullptr, 5, &s_init_task);
+    ESP_LOGI(TAG, "Starting audio runtime");
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        audio_main_task, "audio_init", INIT_TASK_STACK, nullptr, 5, &s_init_task, 0,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ok != pdPASS) {
+        s_init_task = nullptr;
+        ESP_LOGW(TAG, "audio init task create with PSRAM stack failed, retry internal stack");
+        ok = xTaskCreate(audio_main_task, "audio_init", INIT_TASK_STACK, nullptr, 5, &s_init_task);
+    }
+    if (ok != pdPASS) {
+        s_init_task = nullptr;
+        set_stream_msg("Audio init task fail");
+        ESP_LOGE(TAG, "Failed to create audio init task");
+        log_heap_state("audio init task create failed");
+    }
 }
 
 /* ================================================================

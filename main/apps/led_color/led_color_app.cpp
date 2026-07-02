@@ -20,10 +20,13 @@
 // T0H=300±50ns  T0L=900±50ns  T1H=900±50ns  T1L=300±50ns  Trst>200μs
 // 颜色顺序：RGB（高位在前），见数据手册第7节
 #define WS2812_RES_HZ   10000000u
-#define T0H 3   // 300 ns ✓
-#define T0L 9   // 900 ns ✓
-#define T1H 9   // 900 ns ✓  (原 6=600ns 严重偏低，导致1码被识别为0码)
-#define T1L 3   // 300 ns ✓  (原 6=600ns 超规格)
+#define WS2812_MAX_LEDS 60
+#define WS2812_BYTES_PER_LED 3
+#define WS2812_DIAG_PATTERN 0
+#define T0H 4   // 400 ns
+#define T0L 8   // 800 ns
+#define T1H 8   // 800 ns
+#define T1L 4   // 400 ns
 // Reset > 200 μs，取 250 μs
 #define WS2812_RESET_US 250
 
@@ -39,6 +42,8 @@ static rmt_encoder_handle_t  s_encoder    = NULL;
 
 static uint16_t  s_hue        = 0;      // 0–359
 static uint8_t   s_brightness = 180;    // 0–255
+static uint16_t  s_led_count  = 1;      // 1–WS2812_MAX_LEDS
+static uint16_t  s_last_tx_led_count = 1;
 static bool      s_power      = true;
 
 static lv_obj_t *s_canvas    = NULL;
@@ -47,6 +52,7 @@ static lv_obj_t *s_preview   = NULL;   // center color circle
 static lv_obj_t *s_hex_lbl   = NULL;
 static lv_obj_t *s_br_slider = NULL;
 static lv_obj_t *s_pow_btn   = NULL;
+static lv_obj_t *s_count_lbl = NULL;
 
 // Canvas pixel buffer in PSRAM (220×220 × 2 bytes = 96 800 bytes)
 static uint16_t *s_canvas_buf = NULL;
@@ -60,10 +66,17 @@ void LedColorApp::ws2812_init(void)
     ch.gpio_num          = (gpio_num_t)WS2812_GPIO;
     ch.clk_src           = RMT_CLK_SRC_DEFAULT;
     ch.resolution_hz     = WS2812_RES_HZ;
-    ch.mem_block_symbols = 64;
+    ch.mem_block_symbols = 192;
     ch.trans_queue_depth = 4;
+    ch.flags.with_dma    = 1;
+    ch.flags.init_level  = 0;
 
     esp_err_t ret = rmt_new_tx_channel(&ch, &s_rmt_chan);
+    if (ret != ESP_OK && ch.flags.with_dma) {
+        printf("[LED] RMT DMA channel failed: %s, retry without DMA\n", esp_err_to_name(ret));
+        ch.flags.with_dma = 0;
+        ret = rmt_new_tx_channel(&ch, &s_rmt_chan);
+    }
     if (ret != ESP_OK) {
         printf("[LED] rmt_new_tx_channel failed: %s\n", esp_err_to_name(ret));
         s_rmt_chan = NULL; return;
@@ -85,8 +98,8 @@ void LedColorApp::ws2812_init(void)
 }
 
 // Static buffer: DMA must read from a persistent address, not a stack local.
-// 广西桂光 LED 颜色顺序: RGB
-static uint8_t s_rgb[3];
+// 3-byte RGB strips use G/R/B; 4-byte RGBW/SK6812 strips use G/R/B/W.
+static uint8_t s_rgb[WS2812_MAX_LEDS * WS2812_BYTES_PER_LED];
 
 void LedColorApp::ws2812_set_color(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -99,16 +112,51 @@ void LedColorApp::ws2812_set_color(uint8_t r, uint8_t g, uint8_t b)
     // 等待上一次传输完成，防止队列溢出导致本次调用被静默丢弃
     rmt_tx_wait_all_done(s_rmt_chan, 30);
 
-    // 实测字节顺序: GBR（红→绿、蓝→红 反推得出）
-    s_rgb[0] = g;
-    s_rgb[1] = r;
-    s_rgb[2] = b;
+    uint16_t led_count = s_led_count;
+    if (led_count < 1) led_count = 1;
+    if (led_count > WS2812_MAX_LEDS) led_count = WS2812_MAX_LEDS;
 
-    printf("[LED] GPIO%d → R=%3d G=%3d B=%3d  (hex #%02X%02X%02X)\n",
-           WS2812_GPIO, r, g, b, r, g, b);
+    uint16_t tx_led_count = led_count;
+    if (s_last_tx_led_count > tx_led_count) tx_led_count = s_last_tx_led_count;
+    if (tx_led_count > WS2812_MAX_LEDS) tx_led_count = WS2812_MAX_LEDS;
+
+    // 实测字节顺序: GBR（红→绿、蓝→红 反推得出）
+    for (uint16_t i = 0; i < tx_led_count; i++) {
+        const uint16_t base = i * WS2812_BYTES_PER_LED;
+        if (i < led_count) {
+#if WS2812_DIAG_PATTERN
+            uint8_t dr = 0, dg = 0, db = 0;
+            switch (i % 3) {
+            case 0: dr = s_brightness; break;
+            case 1: dg = s_brightness; break;
+            default: db = s_brightness; break;
+            }
+            s_rgb[base + 0] = dg;
+            s_rgb[base + 1] = dr;
+            s_rgb[base + 2] = db;
+#else
+            s_rgb[base + 0] = g;
+            s_rgb[base + 1] = r;
+            s_rgb[base + 2] = b;
+#endif
+#if WS2812_BYTES_PER_LED == 4
+            s_rgb[base + 3] = 0;
+#endif
+        } else {
+            for (uint8_t j = 0; j < WS2812_BYTES_PER_LED; j++) {
+                s_rgb[base + j] = 0;
+            }
+        }
+    }
+
+    const size_t tx_len = tx_led_count * WS2812_BYTES_PER_LED;
+    printf("[LED] GPIO%d → count=%u tx_leds=%u bytes_per_led=%u tx_bytes=%u R=%3d G=%3d B=%3d  (hex #%02X%02X%02X)\n",
+           WS2812_GPIO, (unsigned)led_count, (unsigned)tx_led_count,
+           (unsigned)WS2812_BYTES_PER_LED, (unsigned)tx_len, r, g, b, r, g, b);
 
     rmt_transmit_config_t tx = {};
-    esp_err_t err = rmt_transmit(s_rmt_chan, s_encoder, s_rgb, 3, &tx);
+    tx.flags.eot_level = 0;
+    esp_err_t err = rmt_transmit(s_rmt_chan, s_encoder, s_rgb, tx_len, &tx);
     if (err != ESP_OK) {
         printf("[LED] rmt_transmit failed: %s\n", esp_err_to_name(err));
         return;
@@ -119,6 +167,8 @@ void LedColorApp::ws2812_set_color(uint8_t r, uint8_t g, uint8_t b)
 
     // WS2812B-V5 requires >280 μs reset pulse
     esp_rom_delay_us(WS2812_RESET_US);
+
+    s_last_tx_led_count = led_count;
 }
 
 void LedColorApp::ws2812_off(void)
@@ -205,6 +255,15 @@ static void update_knob_pos(void)
     lv_obj_set_pos(s_knob, kx - KNOB_R, ky - KNOB_R);
 }
 
+static void update_count_label(void)
+{
+    if (!s_count_lbl) return;
+
+    char buf[12];
+    snprintf(buf, sizeof(buf), "%02u", (unsigned)s_led_count);
+    lv_label_set_text(s_count_lbl, buf);
+}
+
 // ─── Apply color to preview + LED ────────────────────────────────────────────
 void LedColorApp::apply_color(void)
 {
@@ -283,6 +342,21 @@ void LedColorApp::on_brightness_changed(lv_event_t *e)
     apply_color();
 }
 
+// ─── LED count buttons ───────────────────────────────────────────────────────
+void LedColorApp::on_led_count_changed(lv_event_t *e)
+{
+    intptr_t delta = (intptr_t)lv_event_get_user_data(e);
+
+    int next = (int)s_led_count + (int)delta;
+    if (next < 1) next = 1;
+    if (next > WS2812_MAX_LEDS) next = WS2812_MAX_LEDS;
+    if (next == (int)s_led_count) return;
+
+    s_led_count = (uint16_t)next;
+    update_count_label();
+    apply_color();
+}
+
 // ─── Power button ────────────────────────────────────────────────────────────
 void LedColorApp::on_power_toggle(lv_event_t *e)
 {
@@ -308,10 +382,12 @@ LedColorApp::LedColorApp()
 // ─── run() ───────────────────────────────────────────────────────────────────
 bool LedColorApp::run(void)
 {
-    s_canvas = s_knob = s_preview = s_hex_lbl = s_br_slider = s_pow_btn = NULL;
+    s_canvas = s_knob = s_preview = s_hex_lbl = s_br_slider = s_pow_btn = s_count_lbl = NULL;
     s_power = true;
     s_hue = 0;
     s_brightness = 180;
+    s_led_count = 1;
+    s_last_tx_led_count = 1;
 
     ws2812_init();
 
@@ -353,6 +429,53 @@ bool LedColorApp::run(void)
     lv_obj_set_style_text_color(pow_lbl, lv_color_hex(0x000000), 0);
     lv_obj_center(pow_lbl);
     lv_obj_add_event_cb(s_pow_btn, LedColorApp::on_power_toggle, LV_EVENT_CLICKED, NULL);
+
+    // ── LED count stepper ────────────────────────────────────────────────────
+    lv_obj_t *count_row = lv_obj_create(scr);
+    lv_obj_set_size(count_row, 92, 30);
+    lv_obj_align(count_row, LV_ALIGN_TOP_LEFT, 78, 80);
+    lv_obj_set_style_radius(count_row, 15, 0);
+    lv_obj_set_style_bg_color(count_row, lv_color_hex(0x1C1C1E), 0);
+    lv_obj_set_style_bg_opa(count_row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(count_row, 0, 0);
+    lv_obj_set_style_pad_all(count_row, 0, 0);
+    lv_obj_clear_flag(count_row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *dec_btn = lv_btn_create(count_row);
+    lv_obj_set_size(dec_btn, 28, 28);
+    lv_obj_align(dec_btn, LV_ALIGN_LEFT_MID, 1, 0);
+    lv_obj_set_style_radius(dec_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dec_btn, lv_color_hex(0x3A3A3C), 0);
+    lv_obj_set_style_border_width(dec_btn, 0, 0);
+    lv_obj_set_style_shadow_width(dec_btn, 0, 0);
+    lv_obj_set_style_pad_all(dec_btn, 0, 0);
+    lv_obj_t *dec_lbl = lv_label_create(dec_btn);
+    lv_label_set_text(dec_lbl, LV_SYMBOL_MINUS);
+    lv_obj_set_style_text_color(dec_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(dec_lbl);
+    lv_obj_add_event_cb(dec_btn, LedColorApp::on_led_count_changed,
+                        LV_EVENT_CLICKED, (void *)-1);
+
+    s_count_lbl = lv_label_create(count_row);
+    lv_obj_set_style_text_color(s_count_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(s_count_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_align(s_count_lbl, LV_ALIGN_CENTER, 0, 0);
+    update_count_label();
+
+    lv_obj_t *inc_btn = lv_btn_create(count_row);
+    lv_obj_set_size(inc_btn, 28, 28);
+    lv_obj_align(inc_btn, LV_ALIGN_RIGHT_MID, -1, 0);
+    lv_obj_set_style_radius(inc_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(inc_btn, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(inc_btn, 0, 0);
+    lv_obj_set_style_shadow_width(inc_btn, 0, 0);
+    lv_obj_set_style_pad_all(inc_btn, 0, 0);
+    lv_obj_t *inc_lbl = lv_label_create(inc_btn);
+    lv_label_set_text(inc_lbl, LV_SYMBOL_PLUS);
+    lv_obj_set_style_text_color(inc_lbl, lv_color_hex(0x000000), 0);
+    lv_obj_center(inc_lbl);
+    lv_obj_add_event_cb(inc_btn, LedColorApp::on_led_count_changed,
+                        LV_EVENT_CLICKED, (void *)1);
 
     // ── Color wheel canvas ────────────────────────────────────────────────────
     draw_wheel(s_canvas_buf, s_brightness);
@@ -451,7 +574,7 @@ bool LedColorApp::run(void)
 void LedColorApp::cleanup(void)
 {
     ws2812_off();
-    s_canvas = s_knob = s_preview = s_hex_lbl = s_br_slider = s_pow_btn = NULL;
+    s_canvas = s_knob = s_preview = s_hex_lbl = s_br_slider = s_pow_btn = s_count_lbl = NULL;
     // Keep canvas_buf allocated for fast re-entry; freed on next ws2812_init call won't cause issues
 }
 

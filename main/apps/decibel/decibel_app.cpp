@@ -58,8 +58,10 @@ static volatile uint32_t s_sample_reads = 0;
 static volatile int s_calibrating = 0;
 static char s_state[48] = "Ready";
 static int16_t s_wave_history[DB_WAVE_POINTS] = {};
-static double s_wave_floor = 120.0;
-static double s_wave_peak_ref = 600.0;
+// Floor/peak tracking tuned for 16-bit values (range 0..32767).
+// Ambient mic noise typically ~2-50; loud speech ~500-4000.
+static double s_wave_floor = 5.0;
+static double s_wave_peak_ref = 500.0;
 
 static lv_obj_t *s_db_lbl = nullptr;
 static lv_obj_t *s_unit_lbl = nullptr;
@@ -71,10 +73,11 @@ static lv_obj_t *s_wave_box = nullptr;
 static lv_obj_t *s_wave_line = nullptr;
 static lv_point_precise_t s_wave_points[DB_WAVE_POINTS] = {};
 
-static inline int32_t mic_sample_to_24bit(int32_t raw)
+static inline int16_t mic_extract_sample(int32_t raw)
 {
-    // Most digital MEMS mics output 24-bit samples left-aligned in the 32-bit I2S slot.
-    return raw >> 8;
+    // Match the Recorder's proven extraction: upper 16 bits of the 32-bit I2S slot.
+    // Mono MEMS mic outputs 24-bit data left-aligned; >>16 captures the significant bits.
+    return (int16_t)(raw >> 16);
 }
 
 static void push_wave_point(int pct)
@@ -222,44 +225,58 @@ void DecibelMeterApp::meter_task(void *arg)
     double cal_offset_db = 86.0;
     double smooth_db = DB_REF_AMBIENT_DB;
 
+    bool first_rx_logged = false;
     while (!s_closing) {
         size_t br = 0;
         esp_err_t err = i2s_channel_read(s_rx, samples, DB_CHUNK_SAMPLES * sizeof(int32_t),
-                                         &br, pdMS_TO_TICKS(40));
+                                         &br, pdMS_TO_TICKS(100));
         if (err != ESP_OK) {
             if (err != ESP_ERR_TIMEOUT) {
                 ESP_LOGW(TAG, "I2S read failed: %s", esp_err_to_name(err));
             }
-            vTaskDelay(DB_YIELD_TICKS);
             continue;
         }
         if (!br) {
-            vTaskDelay(DB_YIELD_TICKS);
             continue;
         }
 
         size_t n = br / sizeof(int32_t);
-        double sum = 0.0;
-        double sum_sq = 0.0;
-        uint32_t count = 0;
-        uint32_t raw_peak = 0;
+        if (!first_rx_logged && n >= 4) {
+            first_rx_logged = true;
+            int16_t ex0 = mic_extract_sample(samples[0]);
+            int16_t ex1 = mic_extract_sample(samples[1]);
+            int16_t ex2 = mic_extract_sample(samples[2]);
+            int16_t ex3 = mic_extract_sample(samples[3]);
+            ESP_LOGI(TAG, "First RX: bytes=%u raw[0..3]=0x%08lx 0x%08lx 0x%08lx 0x%08lx  16bit[0..3]=%d %d %d %d",
+                     (unsigned)br,
+                     (unsigned long)samples[0], (unsigned long)samples[1],
+                     (unsigned long)samples[2], (unsigned long)samples[3],
+                     (int)ex0, (int)ex1, (int)ex2, (int)ex3);
+        }
 
-        for (size_t i = 0; i < n; i++) {
-            int32_t v = mic_sample_to_24bit(samples[i]);
-            int32_t av = v < 0 ? -v : v;
+        // Only read I2S slot 1 (right channel in Philips stereo) — matches Recorder's
+        // proven approach. A mono MEMS mic has valid data in only one slot.
+        int32_t min_v = INT32_MAX, max_v = INT32_MIN;
+        uint32_t raw_peak = 0;
+        int64_t abs_sum = 0;
+        uint32_t count = 0;
+
+        for (size_t i = 1; i < n; i += 2) {
+            int16_t v = mic_extract_sample(samples[i]);
+            int32_t av = v < 0 ? -(int32_t)v : (int32_t)v;
+            if (v < min_v) min_v = v;
+            if (v > max_v) max_v = v;
             if ((uint32_t)av > raw_peak) raw_peak = (uint32_t)av;
-            sum += (double)v;
-            sum_sq += (double)v * (double)v;
+            abs_sum += av;
             count++;
         }
         if (!count) continue;
 
-        // Remove DC bias first; otherwise a MEMS mic offset reads as fake loudness.
-        double mean = sum / (double)count;
-        double variance = sum_sq / (double)count - mean * mean;
-        if (variance < 0.0) variance = 0.0;
-        double rms = sqrt(variance);
-        double dbfs = 20.0 * log10((rms + 1.0) / 8388608.0);
+        // Average absolute amplitude as a proxy for RMS (avoids DC bias issues).
+        double rms_approx = (double)abs_sum / (double)count;
+        // Reference: full-scale 16-bit sine = 32767 peak → RMS ≈ 23170.
+        // Use 32768 as the 0 dBFS reference for simplicity.
+        double dbfs = 20.0 * log10((rms_approx + 1.0) / 32768.0);
 
         int64_t now_us = esp_timer_get_time();
         if ((now_us - cal_start_us) < DB_CALIBRATION_MS * 1000LL) {
@@ -286,22 +303,24 @@ void DecibelMeterApp::meter_task(void *arg)
         smooth_db += (display_db - smooth_db) * alpha;
 
         int db_x10 = (int)(smooth_db * 10.0 + 0.5);
-        // Waveform follows short-term mic energy directly, not the smoothed dB value.
-        // This keeps the number calm while the waveform reacts immediately to speech.
-        if (rms < s_wave_floor) {
-            s_wave_floor = s_wave_floor * 0.995 + rms * 0.005;
+
+        // Waveform: use the average absolute amplitude (16-bit range 0..32767)
+        // as the raw energy signal. Apply the same floor/peak tracking as before.
+        double energy = rms_approx;
+        if (energy < s_wave_floor) {
+            s_wave_floor = s_wave_floor * 0.995 + energy * 0.005;
         } else {
-            s_wave_floor = s_wave_floor * 0.999 + rms * 0.001;
+            s_wave_floor = s_wave_floor * 0.999 + energy * 0.001;
         }
-        double energy = rms - s_wave_floor;
-        if (energy < 0.0) energy = 0.0;
-        if (energy > s_wave_peak_ref) {
-            s_wave_peak_ref = s_wave_peak_ref * 0.70 + energy * 0.30;
+        double signal = energy - s_wave_floor;
+        if (signal < 0.0) signal = 0.0;
+        if (signal > s_wave_peak_ref) {
+            s_wave_peak_ref = s_wave_peak_ref * 0.70 + signal * 0.30;
         } else {
-            s_wave_peak_ref = s_wave_peak_ref * 0.985 + energy * 0.015;
+            s_wave_peak_ref = s_wave_peak_ref * 0.985 + signal * 0.015;
         }
         if (s_wave_peak_ref < 80.0) s_wave_peak_ref = 80.0;
-        double visual_norm = energy / s_wave_peak_ref;
+        double visual_norm = signal / s_wave_peak_ref;
         if (visual_norm < 0.0) visual_norm = 0.0;
         if (visual_norm > 1.0) visual_norm = 1.0;
         visual_norm = pow(visual_norm, 0.55);
@@ -322,13 +341,13 @@ void DecibelMeterApp::meter_task(void *arg)
         push_wave_point(pct);
 
         if ((reads % 25) == 0) {
-            ESP_LOGI(TAG, "Meter sample: db=%.1f dbfs=%.1f rms=%.1f floor=%.1f wave_ref=%.1f raw_peak=%u pct=%d reads=%u",
-                     smooth_db, dbfs, rms, s_wave_floor, s_wave_peak_ref,
+            ESP_LOGI(TAG, "Meter: db=%.1f dbfs=%.1f rms_approx=%.0f energy=%.0f floor=%.0f ref=%.0f raw_peak=%u pct=%d reads=%u",
+                     smooth_db, dbfs, rms_approx, signal, s_wave_floor, s_wave_peak_ref,
                      (unsigned)raw_peak, pct, (unsigned)reads);
         }
 
-        // FreeRTOS tick is 10ms in this project; use ticks directly to guarantee a real sleep.
-        vTaskDelay(DB_YIELD_TICKS);
+        // No vTaskDelay here — match Recorder's tight read loop.
+        // i2s_channel_read() blocks until data is ready, so this isn't busy-waiting.
     }
 
     audio_deinit_rx();
@@ -350,8 +369,8 @@ bool DecibelMeterApp::start_meter(void)
     s_raw_peak = 0;
     s_sample_reads = 0;
     s_calibrating = 0;
-    s_wave_floor = 120.0;
-    s_wave_peak_ref = 600.0;
+    s_wave_floor = 5.0;
+    s_wave_peak_ref = 500.0;
     s_wave_write = 0;
     memset(s_wave_history, 0, sizeof(s_wave_history));
     set_state("Starting");
@@ -369,15 +388,26 @@ bool DecibelMeterApp::start_meter(void)
 
 void DecibelMeterApp::stop_meter(void)
 {
+    if (!s_meter_task) {
+        // Ensure I2S is released even if task was force-deleted earlier
+        if (s_rx) audio_deinit_rx();
+        return;
+    }
     s_closing = true;
-    int wait_ms = 0;
-    while (s_meter_task && wait_ms < 1000) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-        wait_ms += 20;
+    // Wait up to 300ms for the meter task to exit on its own (I2S read timeout is 100ms).
+    for (int i = 0; i < 30 && s_meter_task; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
     if (s_meter_task) {
-        audio_deinit_rx();
+        ESP_LOGW(TAG, "Meter task still running; force delete and clean up I2S");
+        vTaskDelete(s_meter_task);
         s_meter_task = nullptr;
+        s_running = false;
+    }
+    // Always release I2S RX, even if the task self-cleaned — audio_deinit_rx()
+    // is idempotent (checks s_rx != nullptr).
+    if (s_rx) {
+        audio_deinit_rx();
     }
 }
 
@@ -546,6 +576,13 @@ DecibelMeterApp::DecibelMeterApp()
 bool DecibelMeterApp::run(void)
 {
     ESP_LOGI(TAG, "run");
+    // Pre-init state so build_ui() → ui_update_cb() shows a sensible initial reading
+    // instead of "0.0 dB" before the first timer tick.
+    s_closing = false;
+    s_db_x10 = (int)(DB_REF_AMBIENT_DB * 10.0);
+    s_peak_db_x10 = s_db_x10;
+    s_level_pct = 0;
+    s_calibrating = 0;
     build_ui(lv_scr_act());
     if (s_ui_timer) {
         lv_timer_del(s_ui_timer);

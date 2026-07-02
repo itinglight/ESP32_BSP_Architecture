@@ -4,8 +4,8 @@
 /**
  * @brief WS2812 LED Color Control APP
  *
- * GPIO48 — single WS2812B LED (RMT TX)
- * UI: iOS-style color wheel + brightness slider + power toggle
+ * GPIO48 — WS2812B LED strip (RMT TX)
+ * UI: iOS-style color wheel + brightness slider + power/count controls
  */
 class LedColorApp : public ESP_Brookesia_PhoneApp {
 public:
@@ -25,6 +25,7 @@ private:
 
     static void on_colorwheel_changed(lv_event_t *e);
     static void on_brightness_changed(lv_event_t *e);
+    static void on_led_count_changed(lv_event_t *e);
     static void on_power_toggle(lv_event_t *e);
     static void apply_color(void);
 };

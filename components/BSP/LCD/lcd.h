@@ -50,12 +50,20 @@ extern "C" {
 #define EXAMPLE_LCD_CMD_BITS           8
 #define EXAMPLE_LCD_PARAM_BITS         8
 
-#define EXAMPLE_LVGL_DRAW_BUF_LINES    20           /* Keep internal DMA RAM available for I2S/audio apps. */
-#define EXAMPLE_LVGL_TICK_PERIOD_MS    10
+/* ---- LVGL 渲染缓冲行数 ----
+ * 行数越大，每帧 flush 次数越少，滑动越流畅；但占用内部 DMA RAM。
+ * WiFi 驱动需要约 30 KB 内部堆维持连接；LVGL DMA 缓冲越大 WiFi 越难运行。
+ * 10 行 × 466 × 2 字节 × 2 buf ≈ 18 KB，留 ~47 KB 给 WiFi/I2S DMA。
+ * 每帧 flush 次数约 47 次，单次 DMA 耗时 <1ms，总影响可接受。
+ * 如果不需要 WiFi，可调大到 30 提升渲染性能。                       */
+#define EXAMPLE_LVGL_DRAW_BUF_LINES    10
+/* tick 5ms → 触摸/动画采样率 200 Hz，滑动更跟手 */
+#define EXAMPLE_LVGL_TICK_PERIOD_MS    5
 #define EXAMPLE_LVGL_TASK_MAX_DELAY_MS 500
 #define EXAMPLE_LVGL_TASK_MIN_DELAY_MS (1000 / CONFIG_FREERTOS_HZ)
 #define EXAMPLE_LVGL_TASK_STACK_SIZE   (48 * 1024)
-#define EXAMPLE_LVGL_TASK_PRIORITY     2
+/* 优先级 5：高于 WiFi/BT 默认 4，保证 UI 帧率稳定 */
+#define EXAMPLE_LVGL_TASK_PRIORITY     5
 
 typedef void (*lcd_flush_done_cb_t)(void *ctx);
 

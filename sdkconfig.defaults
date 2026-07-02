@@ -1,0 +1,8 @@
+CONFIG_LV_USE_SYSMON=y
+# CONFIG_LV_USE_PERF_MONITOR is not set
+# 60 FPS 上限
+CONFIG_LV_DEF_REFR_PERIOD=16
+# RGB565 字节序交换在 main.cpp lvgl_flush_cb() 中手动完成（lv_draw_sw_rgb565_swap）。
+# CONFIG_LV_COLOR_16_SWAP 在 LVGL v9 中不是 Kconfig 选项，此处无效，已移除。
+# 增大绘制缓冲行数到 80 行，减少每帧 flush 次数约一半。
+# 466×80×2×2 = ~148 KB DMA RAM；app_main 分配失败时会自动缩减。

@@ -35,7 +35,9 @@
       "Bash(sed -i '' 's/CONFIG_LV_OS_FREERTOS=y/# CONFIG_LV_OS_FREERTOS is not set/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
       "Bash(sed -i '' 's/# CONFIG_LV_OS_NONE is not set/CONFIG_LV_OS_NONE=y/' /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
       "Bash(sed -i '' s/CONFIG_LV_USE_OS=2/CONFIG_LV_USE_OS=0/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
-      "Bash(sed -i '' s/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)"
+      "Bash(sed -i '' s/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2/CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1/ /Users/itinglight/Desktop/ESP32_Project/LVGL_Demo01/sdkconfig)",
+      "Bash(grep -iv \"//\\\\|LCD\\\\|QSPI\\\\|SPI\\\\|TOUCH\\\\|I2C\\\\|BTN\\\\|LED\\\\|BK_LIGHT\\\\|DATA\\\\|PCLK\\\\|CS\\\\|RST\\\\|TE\\\\|SDA\\\\|SCL\\\\|INT\\\\|TOUCH_PAD\\\\|capacitive\\\\|touch_\\\\|hud\\\\|HUD\\\\|COLOR\\\\|swipe\\\\|SWIPE\\\\|#define.*5$\\\\|#define.*4$\\\\|#define.*6$\")",
+      "Bash(grep -v \"SUPPORT\\\\|_y$\\\\|auto\\\\|none\\\\|cache\\\\|#\\\\|SOC_\\\\|SPI_FLASH_AUTO\\\\|DETECT\\\\|SUSPEND\\\\|MMAP\\\\|LARGE\\\\|SIZE\\\\|CONFIG_SPI_FLASH\\\\|BROWNOUT\\\\|ROM\\\\|USE_PSRAM\\\\|CS_IO\\\\|CLK_IO\\\\|SPIRAM_SPEED\\\\|SPIRAM_MALLOC\\\\|SPIRAM_ALLOW\\\\|SPIRAM_FETCH\\\\|SPIRAM_RODATA\\\\|SPIRAM_MEMTEST\\\\|SPIRAM_BOOT\\\\|SPIRAM_IGNORE\\\\|SPIRAM_ECC\\\\|SPIRAM_XIP\\\\|SPIRAM_XIP_FROM_PSRAM\\\\|SPIRAM_CSA\\\\|SPIRAM_SECONDARY\\\\|SPIRAM_2T\\\\|RESERVE\\\\|CONFIG_SPI_FLASH_1\\\\|CONFIG_SPI_FLASH_2\\\\|SWAP\\\\|SPI_FLASH_DANGEROUS\\\\|SPI_FLASH_BYPASS\\\\|SPI_FLASH_VERIFY\")"
     ]
   }
 }
